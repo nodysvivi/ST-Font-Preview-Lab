@@ -2415,6 +2415,31 @@ function gfWght(n) {
 // plain=true: chỉ nét 400 (dùng cho danh sách xem trước, nhẹ hơn)
 const gfUrl = (n, plain) => 'https://fonts.googleapis.com/css2?family=' + encodeURIComponent(n).replace(/%20/g, '+') + (plain ? '' : gfWght(n)) + '&display=swap';
 
+/* --- Shadow DOM: script kiểu "host.attachShadow({mode:'open'})" (vd. bảng điều khiển MVU) giấu toàn bộ giao diện trong shadow root:
+   querySelectorAll từ document không thấy, <style> ở <head> không tác động tới, MutationObserver ở body không theo dõi.
+   → quét / chèn CSS override / theo dõi riêng từng shadow root (chỉ mode:'open' mới truy cập được). --- */
+function shadowRootsOf(node) {
+  const out = [];
+  const walk = n => n.querySelectorAll('*').forEach(e => { const r = e.shadowRoot; if (r) { out.push(r); walk(r); } });
+  try { walk(node); } catch {}
+  return out;
+}
+const fxSheets = new WeakMap();
+// Dùng adoptedStyleSheets để không bị mất khi script gán lại shadowRoot.innerHTML; không hỗ trợ thì lùi về thẻ <style>
+function setRootCss(root, doc, key, css) {
+  let m = fxSheets.get(root); if (!m) fxSheets.set(root, m = {});
+  try {
+    let sh = m[key];
+    if (!sh) sh = m[key] = new doc.defaultView.CSSStyleSheet();
+    if (sh.__css !== css) { sh.replaceSync(css); sh.__css = css; }
+    if (!root.adoptedStyleSheets.includes(sh)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, sh];
+  } catch {
+    let st = root.getElementById('fx-' + key);
+    if (!st) { st = doc.createElement('style'); st.id = 'fx-' + key; root.appendChild(st); }
+    if (st.textContent !== css) st.textContent = css;
+  }
+}
+
 function injectFontAndOverrides(doc) {
   Object.values(ov).forEach(n => {
     if (!n || !doc.head || doc.querySelector(`link[data-gf="${CSS.escape(n)}"]`)) return;
@@ -2434,6 +2459,7 @@ function injectFontAndOverrides(doc) {
   const hr = hlRule();
   if (!hs) { hs = doc.createElement('style'); hs.id = 'fxh'; doc.head.appendChild(hs); }
   if (hs.textContent !== hr) hs.textContent = hr;
+  shadowRootsOf(doc).forEach(r => { setRootCss(r, doc, 'o', rules); setRootCss(r, doc, 'h', hr); });
 }
 function hlRule() {
   const open = $('#stage-col').classList.contains('show-font');
@@ -2468,6 +2494,7 @@ function sampleOf(e) {
   else if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') t = (e.type === 'password' ? '' : e.value) || e.placeholder || '';
   return (t || e.textContent).trim().slice(0, 60);
 }
+const inScope = e => { const r = e.getRootNode(); return r.nodeType === 11 ? !!r.host : !!e.closest('body'); };   // trong body hoặc trong shadow root
 function tagPending() {
   tagTimer = 0;
   const live = new Set(getAllTargetDocs());
@@ -2476,7 +2503,7 @@ function tagPending() {
     pendEls.delete(e);
     const d = e.ownerDocument;
     if (!live.has(d) || !e.isConnected || e.dataset.fi !== undefined || !hasDirectText(e)) continue;
-    if (e.matches('script,style') || !e.closest('body')) continue;
+    if (e.matches('script,style') || !inScope(e)) continue;
     const s = e.dataset.fo || (e.dataset.fo = d.defaultView.getComputedStyle(e).fontFamily);
     if (!ids.has(s)) { needFull = true; continue; }          // stack mới chưa có trong bảng nhóm → quét đầy đủ
     e.dataset.fi = ids.get(s);
@@ -2491,18 +2518,24 @@ function queueEl(e) {
   if (e.tagName === 'IFRAME' || e.querySelector('iframe')) {   // iframe mới: nội dung nạp muộn → quét lại sau
     clearTimeout(lateScanTimer);
     lateScanTimer = setTimeout(() => { scan(); setTimeout(scan, 1500); }, 800);
+  } else if ([e, ...e.querySelectorAll('*')].some(x => x.shadowRoot && !obsDocs.has(x.shadowRoot))) {   // shadow host mới → quét lại để gắn nhóm + theo dõi
+    clearTimeout(lateScanTimer);
+    lateScanTimer = setTimeout(scan, 400);
   }
 }
 function watchDoc(d) {
-  if (!d || !d.body || obsDocs.has(d)) return;
-  obsDocs.add(d);
-  new d.defaultView.MutationObserver(recs => {
-    for (const r of recs) {
-      if (r.type === 'characterData') { if (r.target.parentElement) pendEls.add(r.target.parentElement); }
-      else { queueEl(r.target); r.addedNodes.forEach(queueEl); }
-    }
-    if (pendEls.size && !tagTimer) tagTimer = setTimeout(tagPending, 200);
-  }).observe(d.body, { childList: true, subtree: true, characterData: true });   // không theo dõi attributes → không tự kích hoạt lại
+  if (!d || !d.body) return;
+  [d.body, ...shadowRootsOf(d)].forEach(node => {
+    if (obsDocs.has(node)) return;
+    obsDocs.add(node);
+    new d.defaultView.MutationObserver(recs => {
+      for (const r of recs) {
+        if (r.type === 'characterData') { if (r.target.parentElement) pendEls.add(r.target.parentElement); }
+        else { queueEl(r.target); r.addedNodes.forEach(queueEl); }
+      }
+      if (pendEls.size && !tagTimer) tagTimer = setTimeout(tagPending, 200);
+    }).observe(node, { childList: true, subtree: true, characterData: true });   // không theo dõi attributes → không tự kích hoạt lại
+  });
 }
 function scan() {
   const docs = getAllTargetDocs();
@@ -2521,7 +2554,7 @@ function scan() {
   const g = new Map();
   docs.forEach(d => {
     const win = d.defaultView;
-    d.querySelectorAll('body *:not(script):not(style)').forEach(e => {
+    [...d.querySelectorAll('body *:not(script):not(style)'), ...shadowRootsOf(d).flatMap(r => [...r.querySelectorAll('*:not(script):not(style)')])].forEach(e => {
       if (!hasDirectText(e)) return;
       const s = e.dataset.fo || (e.dataset.fo = win.getComputedStyle(e).fontFamily);
       if (!ids.has(s)) ids.set(s, ids.size);
