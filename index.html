@@ -2448,7 +2448,26 @@ let ids = new Map();
 const obsDocs = new WeakSet();
 const pendEls = new Set();
 let tagTimer = 0, lateScanTimer = 0;
-function hasDirectText(e) { for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim()) return true; return false; }
+// Ô nhập liệu (input/textarea/select) hiển thị chữ bằng font của CHÍNH nó nhưng không có text node con → trước đây bị bỏ sót,
+// nên đổi font không chạm tới ô nhập. Loại: ô ẩn, checkbox/radio/range/color/file/image (không có chữ) và form giả của mock ST.
+function isFormText(e) {
+  const t = e.tagName;
+  if (t !== 'INPUT' && t !== 'TEXTAREA' && t !== 'SELECT') return false;
+  if (t === 'INPUT' && /^(?:hidden|checkbox|radio|range|color|file|image)$/i.test(e.type)) return false;
+  return !e.closest('#form_sheld');
+}
+function hasDirectText(e) {
+  if (isFormText(e)) return true;
+  for (const n of e.childNodes) if (n.nodeType === 3 && n.textContent.trim()) return true;
+  return false;
+}
+// Chữ mẫu của nhóm: giá trị đang nhập / placeholder / mục đang chọn với ô nhập liệu, textContent với phần tử thường
+function sampleOf(e) {
+  let t = '';
+  if (e.tagName === 'SELECT') t = (e.selectedOptions && e.selectedOptions[0] && e.selectedOptions[0].text) || '';
+  else if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') t = (e.type === 'password' ? '' : e.value) || e.placeholder || '';
+  return (t || e.textContent).trim().slice(0, 60);
+}
 function tagPending() {
   tagTimer = 0;
   const live = new Set(getAllTargetDocs());
@@ -2503,13 +2522,12 @@ function scan() {
   docs.forEach(d => {
     const win = d.defaultView;
     d.querySelectorAll('body *:not(script):not(style)').forEach(e => {
-      const hasDirectText = [...e.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 0);
-      if (!hasDirectText) return;
+      if (!hasDirectText(e)) return;
       const s = e.dataset.fo || (e.dataset.fo = win.getComputedStyle(e).fontFamily);
       if (!ids.has(s)) ids.set(s, ids.size);
       e.dataset.fi = ids.get(s);
       let r = g.get(s);
-      if (!r) g.set(s, r = { s, els: [], t: e.textContent.trim().slice(0, 60) });
+      if (!r) g.set(s, r = { s, els: [], t: sampleOf(e) });
       r.els.push(e);
     });
     injectFontAndOverrides(d);
