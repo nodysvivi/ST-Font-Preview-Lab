@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ST Preview Lab v2 · Card & Regex Inspector</title>
+<link rel="icon" type="image/png" href="./favicon.png">
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"></script>
 <script type="module">
@@ -2282,7 +2283,6 @@ function doRender() {
     createHostShim(w, rawMsg, varsObj, mesId, allFloors);
     const mesText = d.querySelector('.mes_text');
     mesText.innerHTML = '';
-    mesText.appendChild(parseContentToDomNodes(processed, d));
 
     // Giống Tavern Helper thật: mỗi script chạy trong iframe ẩn RIÊNG, con của trang ST.
     // => window.parent chính là trang ST giả lập (có #sheld, #chat .mes .mes_text, #form_sheld, #send_but...)
@@ -2319,7 +2319,9 @@ function doRender() {
     Promise.all(waits).then(() => {
       setTimeout(() => {
         if (token !== renderToken || fr.contentWindow !== w) return;
-        ['APP_READY', 'CHAT_CHANGED', 'MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED'].forEach(ev => w.__emit(ev, mesId));
+        ['APP_READY', 'CHAT_CHANGED'].forEach(ev => w.__emit(ev, mesId));
+        mesText.appendChild(parseContentToDomNodes(processed, d));
+        ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED'].forEach(ev => w.__emit(ev, mesId));
       }, 300);
       setTimeout(() => { if (token === renderToken) scan(); }, 1000);
       setTimeout(() => { if (token === renderToken) scan(); }, 2600);
