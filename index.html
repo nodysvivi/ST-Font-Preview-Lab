@@ -6,6 +6,7 @@
 <title>ST Preview Lab v2 · Card & Regex Inspector</title>
 <link rel="icon" type="image/png" href="./favicon.png">
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
+<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"></script>
 <script type="module">
 import * as zodMod from 'https://cdn.jsdelivr.net/npm/zod@4/+esm';
@@ -546,6 +547,10 @@ button.pri{border-radius:10px;min-height:38px}
       <button class="pri sm" onclick="closeEditor()">Xong &amp; Chạy lại</button>
     </div>
     <div class="modal-body">
+      <div id="edfld-wrap" style="display:none;gap:6px;align-items:center">
+        <span style="font-size:11px;color:var(--muted);width:68px">Trường:</span>
+        <select id="edfld" style="flex:1"></select>
+      </div>
       <div id="edf-wrap" style="display:flex;gap:6px;align-items:center">
         <span style="font-size:11px;color:var(--muted);width:68px">findRegex:</span>
         <input id="edf" style="flex:1;font-family:ui-monospace,Consolas,monospace">
@@ -575,6 +580,7 @@ button.pri{border-radius:10px;min-height:38px}
   <div class="sheet-box">
     <div class="sheet-title"><b id="dl-name"></b><small id="dl-chg"></small></div>
     <button class="sheet-opt" onclick="dlItem('json')"><b>Import vào SillyTavern</b><small>File .json — nhập thẳng vào Regex / Tavern Helper Script</small></button>
+    <button class="sheet-opt" id="dl-data" style="display:none" onclick="dlItem('data')"><b>Trang HTML / CSS của script</b><small>Các trường trong data (opening_html, status_html, prose_css...) đã đổi font, mỗi trường một file</small></button>
     <button class="sheet-opt" onclick="dlItem('raw')"><b>ReplaceString thô</b><small id="dl-raw-hint">Chỉ phần mã đã đổi font, không đóng gói JSON</small></button>
     <button class="sm" onclick="closeDlSheet()" style="align-self:center;min-width:96px">Đóng</button>
   </div>
@@ -1319,11 +1325,14 @@ function patchFontDecls(txt, pairs) {
 }
 // các cặp (gốc → mới) thực sự được áp dụng trong mã của mục này
 function itemChanges(it) {
-  const txt = it && it.o && it.o[fld(it)];
-  if (typeof txt !== 'string' || !txt) return [];
   const pairs = fontPairs();
-  const { used } = patchFontDecls(txt, pairs);
-  return pairs.filter((_, k) => used.has(k));
+  if (!pairs.length) return [];
+  const usedAll = new Set();
+  itemFields(it).forEach(f => {
+    const txt = getField(it, f.key);
+    if (typeof txt === 'string' && txt) patchFontDecls(txt, pairs).used.forEach(k => usedAll.add(k));
+  });
+  return pairs.filter((_, k) => usedAll.has(k));
 }
 let dlIdx = null;
 function openDlSheet(idx) {
@@ -1334,6 +1343,7 @@ function openDlSheet(idx) {
   $('#dl-raw-hint').textContent = it.k === 'script'
     ? 'Chỉ phần mã script (.js) đã đổi font, không đóng gói JSON'
     : 'Chỉ chuỗi replaceString (.html) đã đổi font, không đóng gói JSON';
+  $('#dl-data').style.display = itemFields(it).length > 1 ? '' : 'none';
   $('#dl-sheet').classList.add('open');
 }
 function closeDlSheet() { $('#dl-sheet').classList.remove('open'); }
@@ -1352,6 +1362,16 @@ function dlItem(kind) {
   if (kind === 'json') {
     saveBlob(JSON.stringify(clone, null, 2), base + '.json', 'application/json');
     toast('Đã tải bản import SillyTavern: ' + nm(it));
+  } else if (kind === 'data') {
+    const fs = itemFields({ k: it.k, o: clone }).filter(f => f.key.startsWith('data.'));
+    fs.forEach((f, n) => {
+      let v = getField({ o: clone }, f.key) || '';
+      const html = isHtmlText(v);
+      if (html) v = v.replace(/^\s*```[a-zA-Z0-9_-]*[ \t]*\r?\n/, '').replace(/\r?\n```\s*$/, '');
+      const ext = html ? '.html' : (/css/i.test(f.key) ? '.css' : '.txt');
+      setTimeout(() => saveBlob(v, base + '.' + f.key.slice(5) + ext, 'text/plain;charset=utf-8'), n * 400);
+    });
+    toast('Đã tải ' + fs.length + ' trường data: ' + nm(it));
   } else {
     const txt = clone[fld(it)] || '';
     const ext = it.k === 'script' ? '.js' : (/<[a-z!\/]/i.test(txt) ? '.html' : '.txt');
@@ -1364,6 +1384,18 @@ function dlItem(kind) {
 /* ================= SIDEBAR & SOLO MODE ================= */
 const nm = it => it.o.name || it.o.scriptName || '(không tên)';
 const fld = it => it.k === 'script' ? 'content' : 'replaceString';
+// Các trường văn bản của một mục: script = mã (content) + mọi chuỗi dài trong data (opening_html, status_html, prose_css...); regex = replaceString
+function itemFields(it) {
+  if (!it || !it.o) return [];
+  if (it.k !== 'script') return [{ key: 'replaceString', label: 'replaceString' }];
+  const out = [{ key: 'content', label: 'Mã script (content)' }];
+  const d = it.o.data;
+  if (d && typeof d === 'object') Object.keys(d).forEach(k => { if (typeof d[k] === 'string' && d[k].length > 40) out.push({ key: 'data.' + k, label: 'data · ' + k }); });
+  return out;
+}
+function getField(it, key) { return key.startsWith('data.') ? (it.o.data || {})[key.slice(5)] : it.o[key]; }
+function setField(it, key, v) { if (key.startsWith('data.')) it.o.data[key.slice(5)] = v; else it.o[key] = v; }
+const isHtmlText = s => /<(?:head|body|html|script|style|div|section|article)\b/i.test(s);
 
 $('#filters').addEventListener('click', e => {
   const btn = e.target.closest('.ftab');
@@ -1455,7 +1487,7 @@ function renderItemList() {
 
     const meta = document.createElement('div');
     meta.className = 'item-meta';
-    const kb = ((it.o[fld(it)] || '').length / 1024).toFixed(1) + 'k';
+    const kb = (itemFields(it).reduce((s, f) => s + String(getField(it, f.key) || '').length, 0) / 1024).toFixed(1) + 'k';
     meta.textContent = it.k === 'regex' ? `${kb} · ${String(it.o.findRegex || '').slice(0, 34)}` : `${kb} · Tavern Script`;
     info.append(title, meta);
 
@@ -1490,6 +1522,7 @@ function renderItemList() {
 }
 
 /* ================= EDITOR MODAL ================= */
+let edKey = 'content';
 function openEditor(idx) {
   selIdx = idx; onSelChange();
   const it = items[idx];
@@ -1497,7 +1530,12 @@ function openEditor(idx) {
   $('#edn').textContent = nm(it);
   $('#edf-wrap').style.display = it.k === 'regex' ? 'flex' : 'none';
   $('#edf').value = it.o.findRegex || '';
-  $('#edt').value = it.o[fld(it)] || '';
+  const fs = itemFields(it);
+  edKey = fs[0].key;
+  const fsel = $('#edfld'); fsel.innerHTML = '';
+  fs.forEach(f => { const o = document.createElement('option'); o.value = f.key; o.textContent = f.label + ' · ' + (String(getField(it, f.key) || '').length / 1024).toFixed(1) + 'k'; fsel.appendChild(o); });
+  $('#edfld-wrap').style.display = fs.length > 1 ? 'flex' : 'none';
+  $('#edt').value = getField(it, edKey) || '';
   $('#ed-modal').classList.add('open');
   renderItemList();
 }
@@ -1505,9 +1543,14 @@ function closeEditor() {
   $('#ed-modal').classList.remove('open');
   render();
 }
+$('#edfld').onchange = e => {
+  if (selIdx === null || !items[selIdx]) return;
+  edKey = e.target.value;
+  $('#edt').value = getField(items[selIdx], edKey) || '';
+};
 $('#edt').oninput = e => {
   if (selIdx === null || !items[selIdx]) return;
-  items[selIdx].o[fld(items[selIdx])] = e.target.value;
+  setField(items[selIdx], edKey, e.target.value);
   clearTimeout(tmr); tmr = setTimeout(render, 500);
 };
 $('#edf').oninput = e => {
@@ -1556,6 +1599,7 @@ function buildSubIframeRuntimeScript() {
       // Nút script: gắn theo đúng script này (iframe script có data-lab-sid), giống getButtonEvent/getScriptButtons của Tavern Helper
       var SID = '';
       try { SID = (window.frameElement && window.frameElement.dataset && window.frameElement.dataset.labSid) || ''; } catch(e) {}
+      if (SID) window.getScriptId = function() { return SID; };
       if (SID && P.__labBtn) {
         var LB = P.__labBtn;
         var setBtns = function(a, b) { LB.replace(SID, Array.isArray(a) ? a : b); };
@@ -1636,6 +1680,42 @@ function buildSrcdocHtml(fragmentHtml) {
   return html;
 }
 
+/* Markdown -> HTML giống messageFormatting của SillyTavern (ST dùng showdown). Không có showdown (offline) thì dùng bộ chuyển đơn giản. */
+function labMiniMarkdown(src) {
+  const BLOCK = /^<\/?(?:div|details|summary|table|thead|tbody|tr|td|th|ul|ol|li|pre|blockquote|h[1-6]|hr|section|article|p|style|script|iframe|figure|center|br)\b/i;
+  const inline = s => s.split(/(<[^>]*>)/).map(seg => (seg[0] === '<' && seg.endsWith('>')) ? seg : seg
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*\*([^*\n]+?)\*\*\*/g, '<em><strong>$1</strong></em>')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^*\s][^*\n]*?)\*(?!\*)/g, '$1<em>$2</em>')
+    .replace(/~~([^~\n]+?)~~/g, '<del>$1</del>')
+    .replace(/(^|[^\w])_([^_\s][^_\n]*?)_(?![\w])/g, '$1<em>$2</em>')).join('');
+  const codes = [];
+  src = String(src == null ? '' : src).replace(/```[^\n]*\n([\s\S]*?)```/g, (m, c) => { codes.push(c.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')); return '\u0000' + (codes.length - 1) + '\u0000'; });
+  return src.split(/\n{2,}/).map(par => {
+    const t = par.trim(); if (!t) return '';
+    let m;
+    if ((m = /^\u0000(\d+)\u0000$/.exec(t))) return '<pre><code>' + codes[m[1]] + '</code></pre>';
+    if (BLOCK.test(t)) return par;
+    if ((m = /^(#{1,6})\s+(.*)$/.exec(t))) return `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`;
+    if (/^(?:-{3,}|\*{3,}|_{3,})$/.test(t)) return '<hr>';
+    if (/^>/.test(t)) return '<blockquote>' + inline(t.replace(/^>\s?/gm, '').replace(/\n/g, '<br>')) + '</blockquote>';
+    if (/^(?:[-*+]\s+.+(?:\n|$))+$/.test(t)) return '<ul>' + t.split('\n').map(l => '<li>' + inline(l.replace(/^[-*+]\s+/, '')) + '</li>').join('') + '</ul>';
+    if (/^(?:\d+[.)]\s+.+(?:\n|$))+$/.test(t)) return '<ol>' + t.split('\n').map(l => '<li>' + inline(l.replace(/^\d+[.)]\s+/, '')) + '</li>').join('') + '</ol>';
+    return '<p>' + inline(t).replace(/\n/g, '<br>') + '</p>';
+  }).join('\n');
+}
+function labMarkdown(src) {
+  src = String(src == null ? '' : src);
+  if (window.showdown) {
+    try {
+      const c = labMarkdown.conv || (labMarkdown.conv = new window.showdown.Converter({ emoji: true, literalMidWordUnderscores: true, parseImgDimensions: true, tables: true, underline: true, simpleLineBreaks: true, strikethrough: true, disableForced4SpacesIndentedSublists: true }));
+      return c.makeHtml(src);
+    } catch (_) { /* lùi về bộ đơn giản */ }
+  }
+  return labMiniMarkdown(src);
+}
+
 function parseContentToDomNodes(processedText, doc) {
   const frag = doc.createDocumentFragment();
   // Khớp chính xác codeblock đóng ở đầu dòng (hoặc sau </body>/</html>) để không bị cắt nhầm bởi ``` nằm trong chuỗi JS minified
@@ -1647,7 +1727,7 @@ function parseContentToDomNodes(processedText, doc) {
     const clean = chunk.trim();
     if (!clean) return;
     const div = doc.createElement('div');
-    div.innerHTML = clean;
+    div.innerHTML = labMarkdown(clean);
     frag.appendChild(div);
   };
 
@@ -1836,6 +1916,11 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     }, 4000);
   });
   w.getScriptId = () => 'lab-script';
+  w.__labSeedScriptData = (sid, data) => {
+    const o = scopeOf({ type: 'script', script_id: sid });
+    Object.keys(o).forEach(k => delete o[k]);
+    if (data && typeof data === 'object') Object.assign(o, JSON.parse(JSON.stringify(data)));
+  };
   w.getIframeName = () => 'lab-iframe';
   w.getScriptButtons = () => [];
   w.replaceScriptButtons = () => {};
@@ -1895,6 +1980,8 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     mainApi: 'openai', onlineStatus: 'online',
     reloadCurrentChat: async () => {}, clearChat: async () => {},
     substituteParams: x => x, substituteParamsExtended: x => x,
+    // ST thật: script dùng để định dạng markdown như khi hiển thị (messageFormatting(text, name, isSystem, isUser, messageId))
+    messageFormatting: text => labMarkdown(text),
     // Sách thế giới giả lập (bộ nhớ của Lab): script card tự tạo bằng saveWorldInfo(name, convertCharacterBook(book))
     saveWorldInfo: async (name, data) => { labWB.books.set(name, wbClone(data)); },
     loadWorldInfo: async name => labWB.books.has(name) ? wbClone(labWB.books.get(name)) : null,
@@ -1904,6 +1991,8 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     saveSettingsDebounced() {}, saveSettings() {}, saveChat() {}, saveChatDebounced() {}, saveMetadata() {}, saveMetadataDebounced() {}
   };
   w.SillyTavern = { getContext: () => ctx, ...ctx };
+  // Tavern Helper: áp regex hiển thị + định dạng markdown, trả về HTML như khi hiện trong tầng
+  w.formatAsDisplayedMessage = (text, opt) => labMarkdown(applyRegexPipeline(String(text == null ? '' : text), false));
   w.log = (m, l) => log(m, l);
   // content:// hoặc file:// có thể chặn localStorage -> dùng bộ nhớ tạm để script vẫn chạy
   try { w.localStorage.getItem('__lab'); } catch (_) {
@@ -2295,6 +2384,7 @@ function doRender() {
       f.style.cssText = 'display:none';
       f.dataset.labScript = nm(it);
       f.dataset.labSid = 's' + idx;
+      try { w.__labSeedScriptData('s' + idx, it.o.data); } catch (e) { log(`${nm(it)}: không nạp được data script – ${e.message}`, 'e'); }
       let fin;
       const done = new Promise(res => { fin = res; });
       f.__done = fin;
@@ -2334,6 +2424,12 @@ function doRender() {
     .mes_text{display:flex;flex-direction:column;gap:10px}
     .TH-render{width:100%}
     #form_sheld{min-height:30px}
+    /* Giống ST thật: trang cao đủ khung, thanh nhập (form_sheld) nằm sát đáy -> panel dock (HUD trạng thái...) có chỗ bung lên */
+    html{height:100%}
+    body{box-sizing:border-box;height:100%;min-height:100%}
+    #sheld{min-height:100%;display:flex;flex-direction:column}
+    #chat{flex:1 1 auto;min-height:0}
+    #form_sheld{flex:none}
   
 /* ===== Theme A · Studio tối giản ===== */
 body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
@@ -2397,13 +2493,20 @@ function checkVietnameseSupport(fontName) {
 
 function getAllTargetDocs() {
   const fr = $('#fr');
-  const docs = [];
-  if (fr && fr.contentDocument && fr.contentDocument.body) {
-    docs.push(fr.contentDocument);
-    fr.contentDocument.querySelectorAll('.TH-render iframe').forEach(sub => {
-      try { if (sub.contentDocument && sub.contentDocument.body) docs.push(sub.contentDocument); } catch {}
+  const docs = [], seen = new Set();
+  // Quét đệ quy MỌI iframe cùng origin: iframe .TH-render, thanh trạng thái (HUD) gắn trong #form_sheld, hộp thoại Mở đầu (<dialog> gắn vào body),
+  // iframe lồng nhau... Bỏ qua iframe chạy script ẩn của Lab (data-lab-script) vì không hiển thị gì.
+  const add = doc => {
+    if (!doc || !doc.body || seen.has(doc)) return;
+    seen.add(doc); docs.push(doc);
+    const subs = [...doc.querySelectorAll('iframe'), ...shadowRootsOf(doc).flatMap(r => [...r.querySelectorAll('iframe')])];
+    subs.forEach(sub => {
+      if (sub.dataset.labScript !== undefined) return;
+      if (!sub.__fontHook) { sub.__fontHook = 1; sub.addEventListener('load', () => setTimeout(scan, 300)); }   // nội dung srcdoc nạp muộn → quét lại khi xong
+      try { add(sub.contentDocument); } catch {}
     });
-  }
+  };
+  if (fr) { try { add(fr.contentDocument); } catch {} }
   return docs;
 }
 
@@ -2625,8 +2728,8 @@ function deselectGroup() { tgt = ''; tgtAuto = false; FSEL = ''; renderFontDock(
 /* --- Lọc nhóm chữ theo script / regex --- */
 const effSrc = () => fontSrc === 'sel' ? selIdx : fontSrc;
 function itemFontSet(it) {
-  const txt = (it && it.o && it.o[fld(it)]) || '';
-  if (typeof txt !== 'string') return new Set();
+  const txt = itemFields(it).map(f => getField(it, f.key)).filter(x => typeof x === 'string').join('\n');
+  if (!txt) return new Set();
   if (it._ff && it._ff.t === txt) return it._ff.set;
   const set = new Set();
   const addStack = raw => {
@@ -2656,12 +2759,22 @@ function visibleGroups() {
 }
 function refreshFontSrc() {
   const sel = $('#fsrc'); if (!sel) return;
+  if (fontSrc === 'sel') fontSrc = selIdx != null ? selIdx : null;   // bản cũ "theo mục đang chọn" → chốt thành đúng mục đó
   if (typeof fontSrc === 'number' && !items[fontSrc]) fontSrc = null;
   sel.innerHTML = '';
-  const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
-  add('', 'Tất cả script / regex');
-  add('sel', '◎ Theo mục đang chọn');
-  items.forEach((it, i) => { if (itemFontSet(it).size) add(String(i), nm(it) + (it.on ? '' : ' (tắt)')); });
+  const opt = (parent, v, txt) => { const o = document.createElement('option'); o.value = v; o.textContent = txt; parent.appendChild(o); };
+  const grp = label => { const g = document.createElement('optgroup'); g.label = label; sel.appendChild(g); return g; };
+  opt(sel, '', 'Tất cả script / regex');
+  const cnt = it => { const s = itemFontSet(it); return G.filter(x => { const p = groupPrimary(x); return p && s.has(p); }).length; };
+  const on = [], off = [];
+  items.forEach((it, i) => { if (itemFontSet(it).size) (it.on ? on : off).push(i); });
+  const first = a => a.sort((x, y) => (y === selIdx) - (x === selIdx));   // mục đang chọn trong danh sách lên đầu
+  const fill = (g, arr) => first(arr).forEach(i => {
+    const it = items[i], n = cnt(it);
+    opt(g, String(i), (i === selIdx ? '◎ ' : '') + nm(it) + (it.on ? (n ? ` · ${n} nhóm chữ` : ' · chưa thấy chữ') : '') + (i === selIdx ? ' (đang chọn)' : ''));
+  });
+  if (on.length) fill(grp('Đang render (bật)'), on);
+  if (off.length) fill(grp('Đang tắt'), off);
   const want = fontSrc == null ? '' : String(fontSrc);
   sel.value = want;
   if (sel.value !== want) { fontSrc = null; sel.value = ''; }
@@ -2794,9 +2907,9 @@ function loaderFor(list) {
 function applyFontOverridesToObject(obj, pairs) {
   if (!pairs.length) return new Set();
   const added = new Set();
-  const patchText = (txt, isScript) => {
+  const patchText = (txt, isScript, extra, sink, cssOnly) => {
     if (typeof txt !== 'string') return txt;
-    const need = new Set();
+    const need = new Set(extra || []);
     const r = patchFontDecls(txt, pairs);
     let out = r.out;
     r.used.forEach(k => need.add(pairs[k][1]));
@@ -2805,7 +2918,7 @@ function applyFontOverridesToObject(obj, pairs) {
       const m = /\/\* ST Preview Lab: tải font \*\/\n;\(\(\)=>\{try\{const D=[^\n]*?(\[[^\]]*\])\.forEach[^\n]*\n/.exec(out);
       if (m) { try { JSON.parse(m[1]).forEach(x => need.add(x)); } catch {} out = out.replace(m[0], ''); }
       out = loaderFor([...need]) + out;
-    } else {
+    } else if (!cssOnly) {
       // Link Google Fonts PHẢI nằm TRONG khối mã (```...```) vì chỉ phần trong khối được render vào iframe TH-render;
       // link đứng ngoài khối chỉ nạp font cho trang chat cha nên iframe không thấy.
       const fl = [...need].map(n => ({ n, u: gfUrl(n) }));
@@ -2848,7 +2961,7 @@ function applyFontOverridesToObject(obj, pairs) {
       if (hit) out = res + out.slice(pos);
       else out = put(out);   // không có khối mã: HTML trần → chèn vào <head> hoặc đầu chuỗi như cũ
     }
-    need.forEach(x => added.add(x));
+    need.forEach(x => { added.add(x); if (sink) sink.add(x); });
     return out;
   };
 
@@ -2856,7 +2969,15 @@ function applyFontOverridesToObject(obj, pairs) {
     if (Array.isArray(node)) { node.forEach(walk); return; }
     if (!node || typeof node !== 'object') return;
     if (node.type === 'script' && typeof node.content === 'string') {
-      node.content = patchText(node.content, true);
+      // Giao diện HTML/CSS của script nằm trong node.data (opening_html, status_html, prose_css...): đổi font cả ở đó,
+      // rồi nạp các font đó thêm ở phần mã script (cho CSS chạy trong shadow DOM của trang chính)
+      const sink = new Set();
+      if (node.data && typeof node.data === 'object') Object.keys(node.data).forEach(k => {
+        const v = node.data[k];
+        if (typeof v !== 'string' || v.length < 40) return;
+        node.data[k] = patchText(v, false, null, sink, !isHtmlText(v));
+      });
+      node.content = patchText(node.content, true, sink);
     } else if ('findRegex' in node && 'replaceString' in node) {
       node.replaceString = patchText(node.replaceString, false);
     } else {
