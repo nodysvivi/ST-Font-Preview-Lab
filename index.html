@@ -1701,7 +1701,28 @@ function buildSubIframeRuntimeScript() {
     }
   } catch(e) { console.warn('TH-render runtime inherit failed', e); }
   if (!window.errorCatched) window.errorCatched = function(fn){ return function(){ try{ return fn.apply(this, arguments); } catch(e){ console.error(e); } }; };
-  window.addEventListener('error', function(e){ if (/ResizeObserver loop/i.test(e.message || '')) { e.stopImmediatePropagation(); return; } try { P0 = window.parent; P0.log('Lỗi trong iframe bảng: ' + e.message + '\\n  nguồn: ' + (e.filename||'?') + ':' + e.lineno + ':' + e.colno + (e.error && e.error.stack ? '\\n' + e.error.stack : ''), 'e'); } catch(x){} });
+  var __labErrSeen = {};
+  function __labDiagnose(msg, line, col) {
+    var fe = null, name = '', src = '';
+    try { fe = window.frameElement; } catch(x){}
+    try { if (fe) { name = (fe.dataset && fe.dataset.labScript) || ''; src = fe.__labSrc || ''; } } catch(x){}
+    var lines = src ? src.split('\\n') : [], code = (line && lines[line-1]) ? lines[line-1].trim() : '';
+    var who = name ? 'script "' + name + '"' : 'bảng/HTML của tin nhắn';
+    var verdict = '';
+    var m = /^(?:Uncaught )?ReferenceError: (\\S+) is not defined/.exec(msg || '');
+    if (m) {
+      var v = m[1], esc = v.replace(/[$]/g, '\\\\$&');
+      var ST_API = /^(Mvu|TavernHelper|SillyTavern|eventOn|eventOnce|eventEmit|eventMakeFirst|eventRemoveListener|tavern_events|iframe_events|getVariables|getAllVariables|replaceVariables|updateVariablesWith|insertOrAssignVariables|deleteVariable|getLastMessageId|getCurrentMessageId|getChatMessages|setChatMessages|createChatMessages|deleteChatMessages|substitudeMacros|triggerSlash|triggerSlashWithResult|waitGlobalInitialized|initializeGlobal|toastr|errorCatched|getScriptId|getIframeName|getScriptButtons|replaceScriptButtons|appendInexistentScriptButtons|getButtonEvent|getScriptInfo|replaceScriptInfo|getLorebooks|getLorebookEntries|getCharData|getChatLorebook|getCharLorebooks|generate|generateRaw|stopGenerationById|getTavernRegexes|replaceTavernRegexes|formatAsTavernRegexedString|z|YAML|_|\\$|jQuery|Vue|Pinia|toastr)$/;
+      var declared = src && new RegExp('(?:\\\\b(?:var|let|const|function|class)\\\\s+|[,{(]\\\\s*)' + esc + '\\\\b').test(src);
+      if (ST_API.test(v)) verdict = '⚠ APP THIẾU GIẢ LẬP: "' + v + '" là API của SillyTavern/TavernHelper mà Lab chưa cung cấp – card có thể chạy bình thường trên ST thật.';
+      else if (declared) verdict = '✖ LỖI CỦA CARD: "' + v + '" được card tự khai báo nhưng trong phạm vi (hàm/khối) khác chỗ dùng – ST thật cũng lỗi y hệt (chỉ là bị nuốt im trong console).';
+      else verdict = '? Chưa rõ: "' + v + '" không có trong script và không phải API Lab biết – có thể là API ST hiếm Lab chưa giả lập, hoặc card dùng biến chưa khai báo.';
+    } else if (/Cannot read propert|is not a function|undefined is not/.test(msg || '')) {
+      verdict = '? Thường do một API giả lập trả về thiếu dữ liệu, hoặc card tự lỗi – xem dòng code bên dưới.';
+    }
+    return { who: who, code: code, verdict: verdict };
+  }
+  window.addEventListener('error', function(e){ if (/ResizeObserver loop/i.test(e.message || '')) { e.stopImmediatePropagation(); return; } try { P0 = window.parent; var dg = __labDiagnose(e.message, e.lineno, e.colno); var key = dg.who + '|' + e.message + '|' + e.lineno + ':' + e.colno; var n = (__labErrSeen[key] = (__labErrSeen[key] || 0) + 1); if (n === 2) { P0.log('↻ Lỗi trên lặp lại (thường do setInterval) – ẩn các lần sau: ' + e.message, 'w'); return; } if (n > 2) return; P0.log('Lỗi trong ' + dg.who + ': ' + e.message + '\\n  vị trí: dòng ' + e.lineno + ', cột ' + e.colno + (dg.code ? '\\n  code: ' + dg.code.slice(0, 220) : '') + (dg.verdict ? '\\n  ' + dg.verdict : '') + (e.error && e.error.stack ? '\\n' + e.error.stack : ''), 'e'); } catch(x){} });
   var P0;
   function notifyHeight(){
     try {
@@ -2521,7 +2542,8 @@ function doRender() {
           const fd = f.contentDocument;
           const sc = fd.createElement('script');
           sc.type = 'module';
-          sc.textContent = labPatchMvuZod(String(it.o.content || '')) + '\n;try{window.frameElement.__done()}catch(_){}';
+          f.__labSrc = labPatchMvuZod(String(it.o.content || ''));
+          sc.textContent = f.__labSrc + '\n;try{window.frameElement.__done()}catch(_){}';
           sc.onerror = () => { log(`Script "${nm(it)}" lỗi khi tải/thực thi`, 'e'); fin(); };
           fd.body.appendChild(sc);
         } catch (e) { log(`${nm(it)}: ${e.message}`, 'e'); fin(); }
