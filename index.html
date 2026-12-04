@@ -1129,17 +1129,20 @@ function applyPresetMsg(key) {
   render();
 }
 
-/* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): lấy z.object được tạo SAU CÙNG mà parse({}) thành công
-   (gốc luôn tạo sau các schema con). MVU thật dùng đúng giá trị mặc định/prefault này để khởi tạo biến ở tầng đầu. */
+/* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): trong các z.object ghi nhận được, chọn schema parse({}) thành công
+   và cho mặc định ĐẦY ĐỦ nhất – schema gốc chứa mọi schema con nên luôn lớn nhất (cài đặt nội bộ của chính MVU nhỏ hơn nhiều, tránh chọn nhầm).
+   MVU thật dùng đúng giá trị mặc định/prefault này để khởi tạo biến ở tầng đầu. */
 function labSchemaDefaults() {
-  const arr = window.__labZ || [];
-  for (let i = arr.length - 1; i >= 0; i--) {
+  let best = null, bestLen = 0;
+  (window.__labZ || []).forEach(s => {
     try {
-      const r = arr[i].safeParse({});
-      if (r.success && r.data && typeof r.data === 'object' && Object.keys(r.data).length) return JSON.parse(JSON.stringify(r.data));
+      const r = s.safeParse({});
+      if (!r.success || !r.data || typeof r.data !== 'object') return;
+      const j = JSON.stringify(r.data);
+      if (j.length > bestLen) { bestLen = j.length; best = j; }
     } catch (_) {}
-  }
-  return null;
+  });
+  return best && bestLen > 2 ? JSON.parse(best) : null;
 }
 function loadSchemaDefaults(silent = false) {
   const sd = labSchemaDefaults();
