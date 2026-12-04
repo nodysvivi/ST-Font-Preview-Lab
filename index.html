@@ -16,6 +16,7 @@ const baseZ = zodMod.z || zodMod.default || zodMod;
 const Z = new Proxy(Object.create(null), {
   get(_, prop) {
     if (prop === 'z') return Z;
+    if (prop === 'object' && typeof baseZ.object === 'function') return function (...a) { const s = baseZ.object.apply(baseZ, a); (window.__labZ = window.__labZ || []).push(s); return s; };   // Lab: ghi lại schema để suy ra stat_data mặc định
     if (prop in baseZ) return baseZ[prop];
     return zodMod[prop];
   },
@@ -467,7 +468,8 @@ button.pri{border-radius:10px;min-height:38px}
           <div class="data-box-head">
             <b id="vars-title">Biến của tầng (JSON / YAML)</b>
             <button class="sm" onclick="loadInitVarFromCard()">📥 Lấy [initvar]</button>
-            <button class="sm pri" onclick="loadMiraMockData()">🎲 Nạp dữ liệu mẫu</button>
+            <button class="sm" onclick="loadSchemaDefaults()">🧬 Lấy từ schema</button>
+            <button class="sm pri" onclick="loadMiraMockData()">🎲 Dữ liệu mẫu của card</button>
           </div>
           <textarea id="vars" spellcheck="false" placeholder='{"stat_data":{}}'>{"stat_data":{}}</textarea>
         </div>
@@ -1127,6 +1129,27 @@ function applyPresetMsg(key) {
   render();
 }
 
+/* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): lấy z.object được tạo SAU CÙNG mà parse({}) thành công
+   (gốc luôn tạo sau các schema con). MVU thật dùng đúng giá trị mặc định/prefault này để khởi tạo biến ở tầng đầu. */
+function labSchemaDefaults() {
+  const arr = window.__labZ || [];
+  for (let i = arr.length - 1; i >= 0; i--) {
+    try {
+      const r = arr[i].safeParse({});
+      if (r.success && r.data && typeof r.data === 'object' && Object.keys(r.data).length) return JSON.parse(JSON.stringify(r.data));
+    } catch (_) {}
+  }
+  return null;
+}
+function loadSchemaDefaults(silent = false) {
+  const sd = labSchemaDefaults();
+  if (!sd) { if (!silent) toast('Chưa có schema Zod nào được script của card đăng ký – hãy bấm Chạy trước', true); return false; }
+  $('#vars').value = JSON.stringify({ stat_data: sd }, null, 2);
+  log('Đã khởi tạo stat_data từ schema Zod của card (giá trị mặc định)');
+  if (!silent) { toast('Đã nạp stat_data từ schema của card'); render(); }
+  return true;
+}
+
 function loadInitVarFromCard(silent = false) {
   if (!cardMeta || !cardMeta.initvarYaml) {
     if (!silent) toast('Card hiện tại không có mục [initvar] trong Lorebook', true);
@@ -1144,6 +1167,8 @@ function loadInitVarFromCard(silent = false) {
 }
 
 function loadMiraMockData(silent = false) {
+  if (labSchemaDefaults()) return loadSchemaDefaults(silent);
+  if (cardMeta && cardMeta.initvarYaml) return loadInitVarFromCard(silent);
   const mock = {
     stat_data: {
       "Trạng thái người chơi": {
@@ -1958,6 +1983,10 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     getMvuData: (opt) => {
       const v = (opt && opt.type === 'message') ? scopeOf(opt) : varsObj;
       if (!v.stat_data) v.stat_data = {};
+      if (!Object.keys(v.stat_data).length) {
+        const sd = labSchemaDefaults();
+        if (sd) { v.stat_data = sd; log('stat_data trống → khởi tạo từ schema Zod của card (như MVU thật làm ở tầng đầu)'); try { done(v); } catch (_) {} }
+      }
       return { stat_data: v.stat_data, initialized_lorebooks: {} };
     },
     replaceMvuData: async (next, opt) => {
@@ -2507,6 +2536,7 @@ function checkVietnameseSupport(fontName) {
 
 /* --- Chữ vẽ lên <canvas> (ctx.fillText) – vd. phần mở đầu kiểu video: không có phần tử DOM nên quét theo DOM không thấy.
    Chặn setter ctx.font ở từng cửa sổ: ghi nhận stack đang dùng (thành nhóm "canvas") và thay font theo bảng đổi (ov). --- */
+let cvOn = false;   // chỉ theo dõi canvas sau khi mở tab Font → không đụng tới lúc card tự chạy (trailer, âm thanh)
 const cvUse = new Map();   // stack chuẩn hoá -> { s, t: chữ mẫu, n: số lần đặt font }
 const cvCanon = ns => ns.map(n => /^-?[A-Za-z_][\w-]*$/.test(n) ? n : '"' + n + '"').join(', ');
 const cvFontRe = /^(.*?\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|vmin|vmax)(?:\s*\/\s*[\w.%]+)?\s+)(.+)$/is;
@@ -2518,22 +2548,32 @@ function hookCanvas(win) {
     P.__labCv = true;
     const desc = Object.getOwnPropertyDescriptor(P, 'font');
     if (!desc || !desc.set) return;
-    const cur = new WeakMap();
+    const cur = new WeakMap(), cache = new Map();
     Object.defineProperty(P, 'font', {
       configurable: true, enumerable: desc.enumerable,
       get() { return desc.get.call(this); },
       set(v) {
         try {
-          const m = cvFontRe.exec(String(v));
-          if (m) {
-            const ns = names(m[2]);
-            if (ns.length && !m[2].includes('var(')) {
-              const s = cvCanon(ns);
-              let u = cvUse.get(s); if (!u) cvUse.set(s, u = { s, t: '', n: 0 });
-              u.n++; cur.set(this, u);
-              const nw = ov[s];
-              if (nw && ns[0].toLowerCase() !== nw.toLowerCase()) v = m[1] + '"' + nw + '", ' + m[2];
+          // Bộ nhớ đệm theo chuỗi font: canvas đặt font MỖI khung hình, không đệm sẽ chạy regex hàng trăm lần/giây → giật trên điện thoại
+          let k = cache.get(v);
+          if (k === undefined) {
+            const m = cvFontRe.exec(String(v));
+            k = null;
+            if (m) {
+              const ns = names(m[2]);
+              if (ns.length && !m[2].includes('var(')) {
+                const s = cvCanon(ns);
+                let u = cvUse.get(s); if (!u) cvUse.set(s, u = { s, t: '', n: 0 });
+                k = { u, s, pre: m[1], fam: m[2], first: ns[0].toLowerCase() };
+              }
             }
+            if (cache.size > 400) cache.clear();
+            cache.set(v, k);
+          }
+          if (k) {
+            cur.set(this, k.u);
+            const nw = ov[k.s];
+            if (nw && k.first !== nw.toLowerCase()) v = k.pre + '"' + nw + '", ' + k.fam;
           }
         } catch (_) {}
         desc.set.call(this, v);
@@ -2558,7 +2598,7 @@ function getAllTargetDocs() {
   const add = doc => {
     if (!doc || !doc.body || seen.has(doc)) return;
     seen.add(doc); docs.push(doc);
-    try { hookCanvas(doc.defaultView); } catch {}
+    if (cvOn) { try { hookCanvas(doc.defaultView); } catch {} }
     const subs = [...doc.querySelectorAll('iframe'), ...shadowRootsOf(doc).flatMap(r => [...r.querySelectorAll('iframe')])];
     subs.forEach(sub => {
       if (sub.dataset.labScript !== undefined) return;
@@ -3105,7 +3145,7 @@ function toggleFontDock(forceState) {
   const next = typeof forceState === 'boolean' ? forceState : !sc.classList.contains('show-font');
   sc.classList.toggle('show-font', next);
   $('#btn-font').classList.toggle('on', next);
-  if (next) scan(); else applyHighlight();
+  if (next) { cvOn = true; scan(); setTimeout(scan, 700); setTimeout(scan, 2000); } else applyHighlight();   // quét lại sau khi hook canvas kịp ghi nhận khung hình đầu
 }
 
 (function initGripResize() {
