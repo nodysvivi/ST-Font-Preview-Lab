@@ -862,7 +862,7 @@ function clearCard(silent) {
   if (!silent && (files.length || items.length) && !confirm('Xóa card/script đang nạp? (Không ảnh hưởng file gốc trên máy)')) return;
   files.length = 0;
   items.length = 0;
-  cardMeta = null; labWBReset(null); selIdx = null; ov = {}; ids.clear(); G = []; fontHist = []; updFontUndo(); tgt = ''; tgtAuto = true; fontSrc = null;
+  window.__labSchema = null; window.__labZ = []; cardMeta = null; labWBReset(null); selIdx = null; ov = {}; ids.clear(); G = []; fontHist = []; updFontUndo(); tgt = ''; tgtAuto = true; fontSrc = null;
   $('#card-badge').hidden = true;
   resetFloors();
   const fr = $('#fr');
@@ -1129,10 +1129,34 @@ function applyPresetMsg(key) {
   render();
 }
 
+/* Script card nạp registerMvuSchema từ mvu_zod.js (CDN) rồi gọi registerMvuSchema(Schema). Lab chặn đúng điểm này: thay import mvu_zod.js bằng bản giả
+   ghi lại Schema thật mà card đăng ký → khởi tạo stat_data chính xác, không phải đoán. */
+function labPatchMvuZod(src) {
+  if (!/mvu_zod|registerMvuSchema/.test(src)) return src;
+  const head = "const __lm=(u)=>/mvu_zod/.test(String(u))?Promise.resolve({registerMvuSchema:(s)=>{try{window.top.__labSchema=s;setTimeout(()=>{try{window.top.__labOnSchema&&window.top.__labOnSchema()}catch(e){}},250)}catch(e){}return s}}):import(u);\n";
+  let out = src
+    .replace(/import\s*\{([^}]*)\}\s*from\s*(['"])([^'"]*mvu_zod[^'"]*)\2\s*;?/g, (m, n) => 'const {' + n.replace(/\bas\b/g, ':') + "} = await __lm('mvu_zod');")
+    .replace(/(?<![\w.$])import\s*\(/g, '__lm(');
+  return head + out;
+}
+window.__labOnSchema = () => {
+  try {
+    const sd = labSchemaDefaults(); if (!sd) return;
+    let cur = {}; try { cur = JSON.parse($('#vars').value || '{}').stat_data || {}; } catch {}
+    const ck = Object.keys(cur);
+    if (ck.length && Object.keys(sd).some(k => ck.includes(k))) return;   // đã có dữ liệu thuộc schema của card → giữ nguyên
+    loadSchemaDefaults(true);
+    try { render(); } catch (_) {}
+  } catch (_) {}
+};
+
 /* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): trong các z.object ghi nhận được, chọn schema parse({}) thành công
    và cho mặc định ĐẦY ĐỦ nhất – schema gốc chứa mọi schema con nên luôn lớn nhất (cài đặt nội bộ của chính MVU nhỏ hơn nhiều, tránh chọn nhầm).
    MVU thật dùng đúng giá trị mặc định/prefault này để khởi tạo biến ở tầng đầu. */
 function labSchemaDefaults() {
+  if (window.__labSchema) {
+    try { const r = window.__labSchema.safeParse({}); if (r.success && r.data && typeof r.data === 'object') return JSON.parse(JSON.stringify(r.data)); } catch (_) {}
+  }
   let best = null, bestLen = 0;
   (window.__labZ || []).forEach(s => {
     try {
@@ -2442,7 +2466,7 @@ function doRender() {
           const fd = f.contentDocument;
           const sc = fd.createElement('script');
           sc.type = 'module';
-          sc.textContent = String(it.o.content || '') + '\n;try{window.frameElement.__done()}catch(_){}';
+          sc.textContent = labPatchMvuZod(String(it.o.content || '')) + '\n;try{window.frameElement.__done()}catch(_){}';
           sc.onerror = () => { log(`Script "${nm(it)}" lỗi khi tải/thực thi`, 'e'); fin(); };
           fd.body.appendChild(sc);
         } catch (e) { log(`${nm(it)}: ${e.message}`, 'e'); fin(); }
