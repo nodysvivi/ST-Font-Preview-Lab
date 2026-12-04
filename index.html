@@ -1321,6 +1321,20 @@ function patchFontDecls(txt, pairs) {
   out = run(out, new RegExp('((?<![\\w-])font\\s*:\\s*[^;}\\n]*?\\d+(?:\\.\\d+)?(?:px|rem|em|pt|vw|vh|vmin|vmax|ch|ex|cqw|cqh|%)(?![a-z])(?:\\s*\\/\\s*[\\w.%]+)?\\s+)(' + Q + ')', 'gi'));
   // Thuộc tính SVG/HTML: font-family="..." (kể cả dạng thoát \" trong chuỗi JS)
   out = run(out, /((?<![\w-])font-family\s*=\s*\\?["'])([^"'\\\n<>=`]{1,200})/gi, pre => pre.slice(-1));
+  // Stack nằm trong chuỗi JS (kể cả lồng nhiều lớp dấu thoát \\\"): khớp đúng nguyên stack gốc rồi chèn font mới lên đầu
+  pairs.forEach(([, nw, st], k) => {
+    if (st.length < 2) return;
+    const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp('(?<![\\w,-])(?<!,\\s*)(' + st.map(n => '(\\\\*["\']?)' + esc(n) + '\\\\*["\']?').join('\\s*,\\s*') + ')(?![\\w-])', 'gi');
+    out = out.replace(re, (full, all, q1, ...rest) => {
+      const first = new RegExp('^' + '(\\\\*["\']?)' + esc(st[0]), 'i').exec(full);
+      const pre = first ? first[1] : '';
+      if (!pre && !fontIdent(nw)) return full;
+      if (full.toLowerCase().startsWith((pre + nw).toLowerCase())) return full;
+      used.add(k);
+      return pre + nw + pre.replace(/^(\\*)(["']?)$/, '$1$2') + ', ' + full;
+    });
+  });
   return { out, used };
 }
 // các cặp (gốc → mới) thực sự được áp dụng trong mã của mục này
@@ -2491,6 +2505,62 @@ function checkVietnameseSupport(fontName) {
   return hit >= Math.ceil(chars.length * 0.7);
 }
 
+/* --- Chữ vẽ lên <canvas> (ctx.fillText) – vd. phần mở đầu kiểu video: không có phần tử DOM nên quét theo DOM không thấy.
+   Chặn setter ctx.font ở từng cửa sổ: ghi nhận stack đang dùng (thành nhóm "canvas") và thay font theo bảng đổi (ov). --- */
+let cvOn = false;   // chỉ theo dõi canvas sau khi mở tab Font → không đụng tới lúc card tự chạy (trailer, âm thanh)
+const cvUse = new Map();   // stack chuẩn hoá -> { s, t: chữ mẫu, n: số lần đặt font }
+const cvCanon = ns => ns.map(n => /^-?[A-Za-z_][\w-]*$/.test(n) ? n : '"' + n + '"').join(', ');
+const cvFontRe = /^(.*?\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|vmin|vmax)(?:\s*\/\s*[\w.%]+)?\s+)(.+)$/is;
+function hookCanvas(win) {
+  const kinds = [win.CanvasRenderingContext2D, win.OffscreenCanvasRenderingContext2D].filter(Boolean);
+  kinds.forEach(K => {
+    const P = K.prototype;
+    if (P.__labCv) return;
+    P.__labCv = true;
+    const desc = Object.getOwnPropertyDescriptor(P, 'font');
+    if (!desc || !desc.set) return;
+    const cur = new WeakMap(), cache = new Map();
+    Object.defineProperty(P, 'font', {
+      configurable: true, enumerable: desc.enumerable,
+      get() { return desc.get.call(this); },
+      set(v) {
+        try {
+          // Bộ nhớ đệm theo chuỗi font: canvas đặt font MỖI khung hình, không đệm sẽ chạy regex hàng trăm lần/giây → giật trên điện thoại
+          let k = cache.get(v);
+          if (k === undefined) {
+            const m = cvFontRe.exec(String(v));
+            k = null;
+            if (m) {
+              const ns = names(m[2]);
+              if (ns.length && !m[2].includes('var(')) {
+                const s = cvCanon(ns);
+                let u = cvUse.get(s); if (!u) cvUse.set(s, u = { s, t: '', n: 0 });
+                k = { u, s, pre: m[1], fam: m[2], first: ns[0].toLowerCase() };
+              }
+            }
+            if (cache.size > 400) cache.clear();
+            cache.set(v, k);
+          }
+          if (k) {
+            cur.set(this, k.u);
+            const nw = ov[k.s];
+            if (nw && k.first !== nw.toLowerCase()) v = k.pre + '"' + nw + '", ' + k.fam;
+          }
+        } catch (_) {}
+        desc.set.call(this, v);
+      }
+    });
+    ['fillText', 'strokeText'].forEach(fn => {
+      const o = P[fn]; if (typeof o !== 'function') return;
+      P[fn] = function (txt) {
+        try { const u = cur.get(this); if (u && u.t.length < 60 && txt && (String(txt).length === 1 || !u.t.includes(String(txt).trim()))) u.t = (u.t && String(txt).length > 1 ? u.t + ' ' : u.t) + String(txt).trim().slice(0, 60); } catch (_) {}
+        return o.apply(this, arguments);
+      };
+    });
+    win.__labCv = true;
+  });
+}
+
 function getAllTargetDocs() {
   const fr = $('#fr');
   const docs = [], seen = new Set();
@@ -2499,6 +2569,7 @@ function getAllTargetDocs() {
   const add = doc => {
     if (!doc || !doc.body || seen.has(doc)) return;
     seen.add(doc); docs.push(doc);
+    if (cvOn) { try { hookCanvas(doc.defaultView); } catch {} }
     const subs = [...doc.querySelectorAll('iframe'), ...shadowRootsOf(doc).flatMap(r => [...r.querySelectorAll('iframe')])];
     subs.forEach(sub => {
       if (sub.dataset.labScript !== undefined) return;
@@ -2552,6 +2623,13 @@ function injectFontAndOverrides(doc) {
     l.rel = 'stylesheet'; l.dataset.gf = n; l.href = gfUrl(n);
     doc.head.appendChild(l);
   });
+  if (doc.fonts && doc.defaultView && doc.defaultView.__labCv) {   // canvas không tự kích hoạt tải font → nạp chủ động
+    Object.values(ov).forEach(n => {
+      const k = '__cvf_' + n;
+      if (!n || doc[k]) return; doc[k] = 1;
+      [400, 700].forEach(w => { try { doc.fonts.load(`${w} 32px "${n}"`, 'AaĐđẮắ').catch(() => {}); } catch {} });
+    });
+  }
   let st = doc.getElementById('fxo');
   const rules = Object.entries(ov).map(([s, n]) => {
     const id = ids.get(s);
@@ -2671,8 +2749,14 @@ function scan() {
     injectFontAndOverrides(d);
     watchDoc(d);
   });
+  cvUse.forEach((u, s) => {
+    if (!ids.has(s)) ids.set(s, ids.size);
+    let r = g.get(s);
+    if (!r) g.set(s, r = { s, els: [], t: u.t.trim() || 'Chữ vẽ trên canvas' });
+    r.canvas = true; if (!r.t || r.t === 'Chữ vẽ trên canvas') r.t = u.t.trim() || r.t;
+  });
 
-  G = [...g.values()].sort((a, b) => b.els.length - a.els.length).map(x => {
+  G = [...g.values()].sort((a, b) => (b.els.length + (b.canvas ? 1 : 0)) - (a.els.length + (a.canvas ? 1 : 0))).map(x => {
     x.ns = names(x.s);
     x.used = x.ns.find(hasFont) || 'mặc định';
     x.chips = x.ns.map(n => {
@@ -2746,6 +2830,7 @@ function itemFontSet(it) {
     const k = /\d+(?:\.\d+)?(?:px|rem|em|pt|vw|vh|vmin|vmax|ch|ex|cqw|cqh|%)(?![a-z])(?:\s*\/\s*[\w.%]+)?\s+(.+)$/i.exec(m[1]);
     if (k) addStack(k[1]);
   }
+  for (const m of txt.matchAll(/(?:\\*["']?[A-Za-z][\w \-]{1,40}\\*["']?\s*,\s*){1,6}(?:serif|sans-serif|monospace|cursive|fantasy)\b/g)) addStack(m[0]);   // stack nằm trong chuỗi JS (vd. FSTACK của canvas)
   for (const m of txt.matchAll(/family=([^&:"'\s\\)]+)/g)) { try { addStack(decodeURIComponent(m[1].replace(/\+/g, ' '))); } catch {} }
   it._ff = { t: txt, set };
   return set;
@@ -2823,7 +2908,7 @@ function renderFontDock() {
     b.className = 'gp' + (x.s === tgt ? ' on' : '') + (ov[x.s] ? ' chg' : '');
     const n1 = document.createElement('span'); n1.className = 'gp-name'; n1.textContent = x.used;
     const n2 = document.createElement('span'); n2.className = 'gp-sub';
-    n2.textContent = `×${x.els.length}` + (ov[x.s] ? ` → ${ov[x.s]}` : '') + (warn ? ' · thiếu dấu TV' : '');
+    n2.textContent = (x.canvas ? `canvas${x.els.length ? ' + ' : ''}` : '') + (x.canvas && !x.els.length ? '' : `×${x.els.length}`) + (ov[x.s] ? ` → ${ov[x.s]}` : '') + (warn ? ' · thiếu dấu TV' : '');
     b.title = x.s;
     b.append(n1, n2);
     b.onclick = () => {
@@ -3031,7 +3116,7 @@ function toggleFontDock(forceState) {
   const next = typeof forceState === 'boolean' ? forceState : !sc.classList.contains('show-font');
   sc.classList.toggle('show-font', next);
   $('#btn-font').classList.toggle('on', next);
-  if (next) scan(); else applyHighlight();
+  if (next) { cvOn = true; scan(); } else applyHighlight();
 }
 
 (function initGripResize() {
