@@ -1747,6 +1747,60 @@ function buildSrcdocHtml(fragmentHtml) {
 }
 
 /* Markdown -> HTML giống messageFormatting của SillyTavern (ST dùng showdown). Không có showdown (offline) thì dùng bộ chuyển đơn giản. */
+/* Popup của SillyTavern (SillyTavern.getContext().Popup / POPUP_TYPE / callGenericPopup): script card dùng để mở cửa sổ bật lên.
+   Lab dựng <dialog> modal trong trang giả lập; show() trả Promise khi bấm nút đóng. */
+function labMakePopup(w) {
+  const POPUP_TYPE = { TEXT: 1, CONFIRM: 2, INPUT: 3, DISPLAY: 4, CROP: 5 };
+  const POPUP_RESULT = { AFFIRMATIVE: 1, NEGATIVE: 0, CANCELLED: null };
+  const ensureCss = d => {
+    if (d.getElementById('lab-popup-css')) return;
+    const s = d.createElement('style'); s.id = 'lab-popup-css';
+    s.textContent = `dialog.popup{border:1px solid #444;border-radius:10px;background:#1c1f25;color:#d6d9de;padding:0;max-width:min(96vw,720px);width:96vw;max-height:92vh;overflow:hidden;box-shadow:0 10px 40px #000a}
+dialog.popup.wide_dialogue_popup,dialog.popup.wide{width:96vw;max-width:960px}
+dialog.popup::backdrop{background:rgba(0,0,0,.6)}
+dialog.popup .popup-body{display:flex;flex-direction:column;max-height:92vh;padding:12px}
+dialog.popup .popup-content{overflow:auto;flex:1 1 auto;min-height:0}
+dialog.popup .popup-content.left{text-align:left}
+dialog.popup .popup-controls{display:flex;gap:8px;justify-content:center;padding-top:10px}
+dialog.popup .popup-button-ok,dialog.popup .popup-button-cancel{padding:8px 18px;border-radius:6px;border:1px solid #555;background:#2b2f37;color:inherit;cursor:pointer;font:inherit}`;
+    d.head.appendChild(s);
+  };
+  class Popup {
+    constructor(content, type, inputValue, options) {
+      this.type = type; this.options = options || {}; this.inputValue = inputValue || '';
+      this.result = null; this.value = undefined;
+      const d = w.document; ensureCss(d);
+      const dlg = d.createElement('dialog'); dlg.className = 'popup' + (this.options.wide ? ' wide' : '') + (this.options.large ? ' large' : '');
+      dlg.innerHTML = '<div class="popup-body"><div class="popup-content"></div><div class="popup-controls"></div></div>';
+      const body = dlg.querySelector('.popup-content'); if (this.options.leftAlign) body.classList.add('left');
+      if (content && content.nodeType === 1) body.appendChild(content);
+      else if (content && content.jquery && content[0]) body.appendChild(content[0]);
+      else body.innerHTML = String(content == null ? '' : content);
+      this.dlg = dlg; this.content = body; this.dom = dlg;
+      const ctl = dlg.querySelector('.popup-controls');
+      const mk = (txt, cls, res) => { const b = d.createElement('button'); b.className = cls + ' menu_button'; b.textContent = txt; b.onclick = () => this.complete(res); ctl.appendChild(b); };
+      if (type === POPUP_TYPE.CONFIRM || this.options.cancelButton) mk(typeof this.options.cancelButton === 'string' ? this.options.cancelButton : 'Hủy', 'popup-button-cancel', POPUP_RESULT.NEGATIVE);
+      if (this.options.okButton !== false) mk(typeof this.options.okButton === 'string' ? this.options.okButton : 'OK', 'popup-button-ok', POPUP_RESULT.AFFIRMATIVE);
+      dlg.addEventListener('cancel', e => { e.preventDefault(); this.complete(POPUP_RESULT.CANCELLED); });
+      this._p = new Promise(r => { this._res = r; });
+    }
+    show() {
+      const d = w.document; d.body.appendChild(this.dlg);
+      try { this.dlg.showModal(); } catch (_) { this.dlg.setAttribute('open', ''); }
+      return this._p;
+    }
+    async complete(result) {
+      this.result = result;
+      try { this.dlg.close(); } catch (_) {}
+      this.dlg.remove();
+      this._res(result === POPUP_RESULT.AFFIRMATIVE ? (this.type === POPUP_TYPE.INPUT ? this.value : true) : (result === POPUP_RESULT.NEGATIVE ? false : null));
+      return result;
+    }
+  }
+  const callGenericPopup = (content, type, inputValue, options) => new Popup(content, type, inputValue, options).show();
+  return { Popup, POPUP_TYPE, POPUP_RESULT, callGenericPopup };
+}
+
 function labMiniMarkdown(src) {
   const BLOCK = /^<\/?(?:div|details|summary|table|thead|tbody|tr|td|th|ul|ol|li|pre|blockquote|h[1-6]|hr|section|article|p|style|script|iframe|figure|center|br)\b/i;
   const inline = s => s.split(/(<[^>]*>)/).map(seg => (seg[0] === '<' && seg.endsWith('>')) ? seg : seg
@@ -2052,6 +2106,7 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     substituteParams: x => x, substituteParamsExtended: x => x,
     // ST thật: script dùng để định dạng markdown như khi hiển thị (messageFormatting(text, name, isSystem, isUser, messageId))
     messageFormatting: text => labMarkdown(text),
+    ...labMakePopup(w),
     // Sách thế giới giả lập (bộ nhớ của Lab): script card tự tạo bằng saveWorldInfo(name, convertCharacterBook(book))
     saveWorldInfo: async (name, data) => { labWB.books.set(name, wbClone(data)); },
     loadWorldInfo: async name => labWB.books.has(name) ? wbClone(labWB.books.get(name)) : null,
