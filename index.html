@@ -2507,7 +2507,6 @@ function checkVietnameseSupport(fontName) {
 
 /* --- Chữ vẽ lên <canvas> (ctx.fillText) – vd. phần mở đầu kiểu video: không có phần tử DOM nên quét theo DOM không thấy.
    Chặn setter ctx.font ở từng cửa sổ: ghi nhận stack đang dùng (thành nhóm "canvas") và thay font theo bảng đổi (ov). --- */
-let cvOn = false;   // chỉ theo dõi canvas sau khi mở tab Font → không đụng tới lúc card tự chạy (trailer, âm thanh)
 const cvUse = new Map();   // stack chuẩn hoá -> { s, t: chữ mẫu, n: số lần đặt font }
 const cvCanon = ns => ns.map(n => /^-?[A-Za-z_][\w-]*$/.test(n) ? n : '"' + n + '"').join(', ');
 const cvFontRe = /^(.*?\d+(?:\.\d+)?(?:px|pt|em|rem|%|vw|vh|vmin|vmax)(?:\s*\/\s*[\w.%]+)?\s+)(.+)$/is;
@@ -2519,32 +2518,22 @@ function hookCanvas(win) {
     P.__labCv = true;
     const desc = Object.getOwnPropertyDescriptor(P, 'font');
     if (!desc || !desc.set) return;
-    const cur = new WeakMap(), cache = new Map();
+    const cur = new WeakMap();
     Object.defineProperty(P, 'font', {
       configurable: true, enumerable: desc.enumerable,
       get() { return desc.get.call(this); },
       set(v) {
         try {
-          // Bộ nhớ đệm theo chuỗi font: canvas đặt font MỖI khung hình, không đệm sẽ chạy regex hàng trăm lần/giây → giật trên điện thoại
-          let k = cache.get(v);
-          if (k === undefined) {
-            const m = cvFontRe.exec(String(v));
-            k = null;
-            if (m) {
-              const ns = names(m[2]);
-              if (ns.length && !m[2].includes('var(')) {
-                const s = cvCanon(ns);
-                let u = cvUse.get(s); if (!u) cvUse.set(s, u = { s, t: '', n: 0 });
-                k = { u, s, pre: m[1], fam: m[2], first: ns[0].toLowerCase() };
-              }
+          const m = cvFontRe.exec(String(v));
+          if (m) {
+            const ns = names(m[2]);
+            if (ns.length && !m[2].includes('var(')) {
+              const s = cvCanon(ns);
+              let u = cvUse.get(s); if (!u) cvUse.set(s, u = { s, t: '', n: 0 });
+              u.n++; cur.set(this, u);
+              const nw = ov[s];
+              if (nw && ns[0].toLowerCase() !== nw.toLowerCase()) v = m[1] + '"' + nw + '", ' + m[2];
             }
-            if (cache.size > 400) cache.clear();
-            cache.set(v, k);
-          }
-          if (k) {
-            cur.set(this, k.u);
-            const nw = ov[k.s];
-            if (nw && k.first !== nw.toLowerCase()) v = k.pre + '"' + nw + '", ' + k.fam;
           }
         } catch (_) {}
         desc.set.call(this, v);
@@ -2569,7 +2558,7 @@ function getAllTargetDocs() {
   const add = doc => {
     if (!doc || !doc.body || seen.has(doc)) return;
     seen.add(doc); docs.push(doc);
-    if (cvOn) { try { hookCanvas(doc.defaultView); } catch {} }
+    try { hookCanvas(doc.defaultView); } catch {}
     const subs = [...doc.querySelectorAll('iframe'), ...shadowRootsOf(doc).flatMap(r => [...r.querySelectorAll('iframe')])];
     subs.forEach(sub => {
       if (sub.dataset.labScript !== undefined) return;
@@ -3116,7 +3105,7 @@ function toggleFontDock(forceState) {
   const next = typeof forceState === 'boolean' ? forceState : !sc.classList.contains('show-font');
   sc.classList.toggle('show-font', next);
   $('#btn-font').classList.toggle('on', next);
-  if (next) { cvOn = true; scan(); } else applyHighlight();
+  if (next) scan(); else applyHighlight();
 }
 
 (function initGripResize() {
