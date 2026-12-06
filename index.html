@@ -2769,7 +2769,7 @@ function injectFontAndOverrides(doc) {
   let st = doc.getElementById('fxo');
   const rules = Object.entries(ov).map(([s, n]) => {
     const id = ids.get(s);
-    return id !== undefined ? `[data-fi="${id}"]{font-family:"${n}",${s}!important}` : '';
+    return id !== undefined ? `[data-fi="${id}"]:not(#_lab1):not(#_lab2):not(#_lab3){font-family:"${n}",${s}!important}` : '';
   }).filter(Boolean).join('\n');
   if (!st) { st = doc.createElement('style'); st.id = 'fxo'; doc.head.appendChild(st); }
   if (st.textContent !== rules) st.textContent = rules;
@@ -2783,7 +2783,7 @@ function injectFontAndOverrides(doc) {
 function hlRule() {
   const open = $('#stage-col').classList.contains('show-font');
   const id = tgt ? ids.get(tgt) : undefined;
-  return (open && id !== undefined) ? `[data-fi="${id}"]{outline:2px solid #f59e0b!important;outline-offset:1px!important}` : '';
+  return (open && id !== undefined) ? `[data-fi="${id}"]:not(#_lab1):not(#_lab2):not(#_lab3){outline:2px solid #f59e0b!important;outline-offset:1px!important}` : '';
 }
 function applyHighlight() { getAllTargetDocs().forEach(injectFontAndOverrides); }
 
