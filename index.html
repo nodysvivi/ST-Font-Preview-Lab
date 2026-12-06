@@ -1947,6 +1947,9 @@ function labBtnFire(sid, name) {
 
 /* ================= SILLYTAVERN HOST SHIM ================= */
 function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
+  // Khung ST giả lập phải là "đỉnh" với card: script kiểu resolveHostWindow() leo window.parent nhiều tầng sẽ chui ra trang Lab
+  // (gắn UI đè lên app, công cụ font không quét được). ST thật: trang ST là top → chặn leo ở đây cho giống.
+  try { Object.defineProperty(w, 'parent', { get: () => w, configurable: true }); } catch (_) { try { w.parent = w; } catch (__) {} }
   allFloors = allFloors || [{ mes: rawMsg, user: false, vars: varsObj }];
   const floorVars = allFloors.map(f => f.vars);
   const fr0 = () => { try { return $('#fr').contentWindow; } catch (_) { return null; } };
