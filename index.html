@@ -1377,7 +1377,7 @@ function patchFontDecls(txt, pairs) {
   pairs.forEach(([, nw, st], k) => {
     if (st.length < 2) return;
     const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp('(?<![\\w,-])(?<!,\\s*)(' + st.map(n => '(\\\\*["\']?)' + esc(n) + '\\\\*["\']?').join('\\s*,\\s*') + ')(?![\\w-])', 'gi');
+    const re = new RegExp('(?<![\\w,\\\\-])(?<!,\\s*)(?<!,\\s*\\\\*["\'])(' + st.map(n => '(\\\\*["\']?)' + esc(n) + '\\\\*["\']?').join('\\s*,\\s*') + ')(?![\\w-])', 'gi');
     out = out.replace(re, (full, all, q1, ...rest) => {
       const first = new RegExp('^' + '(\\\\*["\']?)' + esc(st[0]), 'i').exec(full);
       const pre = first ? first[1] : '';
@@ -3125,6 +3125,18 @@ function loaderFor(list) {
   return `/* ST Preview Lab: tải font */\n;(()=>{try{const D=(window.parent||window).document;const W=${JSON.stringify(Object.fromEntries(list.map(n => [n, gfWght(n)])))};${JSON.stringify(list)}.forEach(n=>{const id="gf-"+n.replace(/\\W+/g,"-");if(D.getElementById(id))return;const l=D.createElement("link");l.id=id;l.rel="stylesheet";l.href="https://fonts.googleapis.com/css2?family="+encodeURIComponent(n).replace(/%20/g,"+")+(W[n]||"")+"&display=swap";D.head.append(l)})}catch(e){}})();\n`;
 }
 
+// Nhóm chữ không có font-family nào trong mã (vd. <button>/<input> không "font: inherit" → dùng font mặc định của trình duyệt):
+// không có gì để sửa trong text → phải thêm hẳn rule CSS cho các thẻ đó.
+function uaRules(pairs) {
+  return pairs.map(([, nw, st], k) => {
+    const g = G.find(x => sameStack(names(x.s), st));
+    const tags = g ? [...new Set(g.els.map(e => e.tagName.toLowerCase()).filter(t => /^(button|input|select|textarea)$/.test(t)))] : [];
+    const q = fontIdent(nw) ? nw : "'" + nw + "'";
+    return { k, tags, css: tags.length ? '/* ST Preview Lab: font cho ' + tags.join(',') + ' */' + tags.join(',') + '{font-family:' + q + ',' + g.s.replace(/"/g, "'") + '}' : '' };
+  }).filter(u => u.tags.length);
+}
+const hasTag = (txt, tags) => tags.some(t => new RegExp('<' + t + '\\b', 'i').test(txt));
+
 function applyFontOverridesToObject(obj, pairs) {
   if (!pairs.length) return new Set();
   const added = new Set();
@@ -3134,6 +3146,8 @@ function applyFontOverridesToObject(obj, pairs) {
     const r = patchFontDecls(txt, pairs);
     let out = r.out;
     r.used.forEach(k => need.add(pairs[k][1]));
+    const ua = (isScript || cssOnly) ? [] : uaRules(pairs).filter(u => !r.used.has(u.k) && hasTag(out, u.tags) && !out.includes(u.css));
+    ua.forEach(u => need.add(pairs[u.k][1]));
     if (!need.size) return out;
     if (isScript) {
       const m = /\/\* ST Preview Lab: tải font \*\/\n;\(\(\)=>\{try\{const D=[^\n]*?(\[[^\]]*\])\.forEach[^\n]*\n/.exec(out);
@@ -3151,7 +3165,8 @@ function applyFontOverridesToObject(obj, pairs) {
       // Vị trí chèn trong một đoạn HTML: sau <head>, không có thì sau <body> (KHÔNG chen giữa ``` và <body>: card có regex
       // chuẩn hóa dựa vào "```\n<body>" liền nhau), không có nữa thì sau <!DOCTYPE>, cuối cùng là đầu đoạn.
       const put = seg => {
-        const add = fl.filter(x => !seg.includes(x.u)).map(x => `<link rel="stylesheet" href="${x.u}"/>`).join('');
+        const css = ua.filter(u => hasTag(seg, u.tags) && !seg.includes(u.css)).map(u => u.css).join('');
+        const add = fl.filter(x => !seg.includes(x.u)).map(x => `<link rel="stylesheet" href="${x.u}"/>`).join('') + (css ? '<style>' + css + '</style>' : '');
         if (!add) return seg;
         const at = re => { const m = re.exec(seg); return m && m.index < 2000 ? m.index + m[0].length : -1; };
         let p = at(/<head\b[^>]*>/i);
