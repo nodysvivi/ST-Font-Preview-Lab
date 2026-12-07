@@ -252,6 +252,7 @@ button.pri{border-radius:10px;min-height:38px}
   .stage-top .stage-tools{display:flex;gap:8px;margin-top:10px}
   .stage-top .stage-tools select{flex:1;min-width:0}
   .stage-top .stage-tools #mes-id{flex:0 0 96px}
+  .stage-top .stage-tools #greet-id{flex:1 1 140px;min-width:0;max-width:240px}
   .stab{padding:9px 0}
   .navbg{display:flex!important}
   .navA{border-top:1px solid #23252c;padding:8px 8px calc(10px + env(safe-area-inset-bottom,0px))}
@@ -434,6 +435,7 @@ button.pri{border-radius:10px;min-height:38px}
       <div class="stage-tools">
         <select id="preset-msg" onchange="applyPresetMsg(this.value)" title="Chèn tin nhắn mẫu theo các regex đã quét từ card/script"><option value="">Chèn mẫu…</option></select>
         <select id="mes-id" onchange="selectFloor(Number(this.value))" title="Chọn tầng để xem thử và chỉnh sửa"><option value="0">Mes #0</option></select>
+        <select id="greet-id" hidden onchange="applyGreeting(this.value)" title="Card có nhiều lời chào: chọn lời chào (kèm [initvar] nằm trong lời chào đó) nạp vào tầng đang chọn"></select>
       </div>
     </div>
 
@@ -795,14 +797,17 @@ function extractCardMetadata(j) {
   if (!root || typeof root !== 'object') return null;
   const name = root.name || j.name || '';
   const first_mes = root.first_mes || '';
+  const alts = [].concat(Array.isArray(root.alternate_greetings) ? root.alternate_greetings : [], (root !== j && Array.isArray(j.alternate_greetings)) ? j.alternate_greetings : []);
+  const seenG = new Set();
+  const greetings = [first_mes, ...alts].filter(g => typeof g === 'string' && g.trim() && !seenG.has(g) && seenG.add(g));
   let initvarYaml = '';
   const entries = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book.entries : [];
   const initEntry = entries.find(e => /initvar/i.test(e.comment || '') || (Array.isArray(e.keys) && e.keys.some(k => /initvar/i.test(k))));
   if (initEntry && initEntry.content) initvarYaml = initEntry.content;
-  if (!name && !first_mes && !initvarYaml) return null;
+  if (!name && !first_mes && !initvarYaml && !greetings.length) return null;
   const world = (root.extensions && root.extensions.world) || '';
   const book = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book : null;
-  return { name, first_mes, initvarYaml, world, book };
+  return { name, first_mes, greetings, initvarYaml, world, book };
 }
 
 async function loadFiles(fileList) {
@@ -834,7 +839,9 @@ async function loadFiles(fileList) {
         }
         if (meta.first_mes) {
           $('#msg').value = meta.first_mes;
+          floors[0].greet = 0;
         }
+        rebuildGreetings();
       }
       const added = items.length - prev;
       const uiCount = items.slice(prev).filter(x => x.cat === 'ui').length;
@@ -865,6 +872,7 @@ function clearCard(silent) {
   window.__labSchema = null; window.__labZ = []; cardMeta = null; labWBReset(null); selIdx = null; ov = {}; ids.clear(); G = []; fontHist = []; updFontUndo(); tgt = ''; tgtAuto = true; fontSrc = null;
   $('#card-badge').hidden = true;
   resetFloors();
+  rebuildGreetings();
   const fr = $('#fr');
   renderToken++;          // huỷ mọi timer/onload của lần render cũ
   fr.onload = null;       // about:blank có origin khác (null) -> đọc contentWindow.document sẽ SecurityError
@@ -1175,6 +1183,51 @@ function loadSchemaDefaults(silent = false) {
   log('Đã khởi tạo stat_data từ schema Zod của card (giá trị mặc định)');
   if (!silent) { toast('Đã nạp stat_data từ schema của card'); render(); }
   return true;
+}
+
+/* ===== NHIỀU LỜI CHÀO (greeting) ===== */
+// [initvar] nằm TRONG lời chào: <UpdateVariable><initvar>{json|yaml}</initvar></UpdateVariable>
+function initvarOfGreeting(txt) {
+  const m = /<initvar>\s*([\s\S]*?)\s*<\/initvar>/i.exec(String(txt || ''));
+  if (!m) return null;
+  let o = null;
+  try { o = JSON.parse(m[1]); } catch { try { o = window.YAML ? window.YAML.parse(m[1]) : null; } catch {} }
+  if (!o || typeof o !== 'object') return undefined;   // có khối nhưng parse lỗi
+  return ('stat_data' in o) ? o : { stat_data: o };
+}
+function greetLabel(g, i) {
+  const t = String(g).replace(/^\s*[【\[]\s*/, '').split(/[】\]\n]/)[0].trim();
+  return (i === 0 ? '📖 ' : '#' + i + ' ') + (t.length > 46 ? t.slice(0, 46) + '…' : t) + (initvarOfGreeting(g) ? ' ·iv' : '');
+}
+function rebuildGreetings() {
+  const sel = $('#greet-id'); if (!sel) return;
+  const G0 = (cardMeta && cardMeta.greetings) || [];
+  sel.hidden = G0.length < 2;
+  sel.innerHTML = '';
+  if (G0.length < 2) return;
+  const o0 = document.createElement('option'); o0.value = ''; o0.textContent = '— Lời chào (' + G0.length + ') —'; sel.appendChild(o0);
+  G0.forEach((g, i) => { const o = document.createElement('option'); o.value = i; o.textContent = greetLabel(g, i); sel.appendChild(o); });
+  syncGreetSel();
+}
+function syncGreetSel() {
+  const sel = $('#greet-id'); if (!sel || sel.hidden) return;
+  const g = floors[curFloor] && floors[curFloor].greet;
+  sel.value = (g === undefined || g === null) ? '' : String(g);
+}
+function applyGreeting(v) {
+  if (v === '' || !cardMeta || !cardMeta.greetings) return;
+  const i = Number(v), g = cardMeta.greetings[i];
+  if (g === undefined) return;
+  saveCur();
+  const f = floors[curFloor];
+  f.mes = g; f.greet = i;
+  const iv = initvarOfGreeting(g);
+  if (iv) { f.vars = JSON.stringify(iv, null, 2); log('Lời chào #' + i + ': đã nạp [initvar] nằm trong lời chào vào biến tầng #' + curFloor, 'ok'); }
+  else if (iv === undefined) log('Lời chào #' + i + ': có <initvar> nhưng không parse được (JSON/YAML)', 'e');
+  else if (cardMeta.initvarYaml) {
+    try { const y = window.YAML.parse(cardMeta.initvarYaml); if (y && typeof y === 'object') f.vars = JSON.stringify({ stat_data: y }, null, 2); } catch {}
+  }
+  loadCur(); refreshFloorUI(); render();
 }
 
 function loadInitVarFromCard(silent = false) {
@@ -2055,9 +2108,9 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
       // Khung có thể đã bị xóa/render lại sau 4s (w trở thành cross-origin) -> bỏ qua, không đọc w.Mvu
       try {
         if (fr0() !== w) return;
-        if (w.Mvu == null) { log('Mvu chưa được script của card khởi tạo sau 4s – dùng Mvu giả lập của Lab'); w.initializeGlobal('Mvu', mvuStub); }
+        if (w.Mvu == null) { log('Mvu chưa được script của card khởi tạo sau 2s – dùng Mvu giả lập của Lab'); w.initializeGlobal('Mvu', mvuStub); }
       } catch (_) { /* khung đã bị thay */ }
-    }, 4000);
+    }, 2000);   // < 3s: các khung (vd. cầu nối trạng thái) chờ Mvu tối đa 3s rồi báo "chờ đồng bộ" → stub phải có mặt trước đó
   });
   w.getScriptId = () => 'lab-script';
   w.__labSeedScriptData = (sid, data) => {
@@ -2437,6 +2490,7 @@ function refreshFloorUI() {
     floors.forEach((f, i) => { const o = document.createElement('option'); o.value = i; o.textContent = 'Mes #' + i + (f.user ? ' 👤' : ''); sel.appendChild(o); });
     sel.value = curFloor;
   }
+  syncGreetSel();
   const t = $('#msg-title'); if (t) t.textContent = 'Tin nhắn · tầng #' + curFloor;
   const vt = $('#vars-title'); if (vt) vt.textContent = 'Biến · tầng #' + curFloor;
   const bar = $('#floor-bar'); if (!bar) return;
