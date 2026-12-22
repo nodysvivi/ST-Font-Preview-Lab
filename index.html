@@ -807,7 +807,7 @@ function extractCardMetadata(j) {
   if (!name && !first_mes && !initvarYaml && !greetings.length) return null;
   const world = (root.extensions && root.extensions.world) || '';
   const book = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book : null;
-  return { name, first_mes, greetings, initvarYaml, world, book };
+  return { name, first_mes, greetings, initvarYaml, world, book, extensions: root.extensions || {} };
 }
 
 async function loadFiles(fileList) {
@@ -1991,11 +1991,12 @@ function labBtnFire(sid, name) {
   try { w = $('#fr').contentWindow; } catch (_) {}
   if (!w || typeof w.__emit !== 'function' || !w.__labBtn) return toast('Chưa chạy card — bấm Chạy trước rồi thử lại.', true);
   const sc = labBtn.list.find(s => s.sid === sid);
-  const ev = w.__labBtn.event(sid, name);
-  const n = w.__listenerCount(ev);
+  // Script có thể lấy getButtonEvent từ cửa sổ ST (W.getButtonEvent / TavernHelper) thay vì bản riêng trong iframe của nó → nghe cả 2 tên sự kiện
+  const evs = [w.__labBtn.event(sid, name), w.getButtonEvent(name)].filter((e, i, a) => a.indexOf(e) === i && w.__listenerCount(e));
+  const n = evs.reduce((t, e) => t + w.__listenerCount(e), 0);
   log(`Bấm nút script "${name}"${sc ? ' (' + sc.name + ')' : ''} → ${n} listener`, n ? 'ok' : '');
   if (!n) return toast(`Nút "${name}" chưa có script nào lắng nghe (script chưa chạy xong, đã lỗi, hoặc không dùng getButtonEvent). Xem Log.`, true);
-  w.__emit(ev);
+  evs.forEach(e => w.__emit(e));
 }
 
 /* ================= SILLYTAVERN HOST SHIM ================= */
@@ -2174,7 +2175,7 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     event_types: w.tavern_events,
     extensionSettings: {},
     getRequestHeaders: () => ({}),
-    chatId: 'lab_chat', groupId: null, groups: [], characters: [{ name: (cardMeta && cardMeta.name) || 'Char', avatar: 'lab.png', data: { name: (cardMeta && cardMeta.name) || 'Char', extensions: { world: (cardMeta && cardMeta.world) || '' } } }],
+    chatId: 'lab_chat', groupId: null, groups: [], characters: [{ name: (cardMeta && cardMeta.name) || 'Char', avatar: 'lab.png', data: { name: (cardMeta && cardMeta.name) || 'Char', extensions: { ...((cardMeta && cardMeta.extensions) || {}), world: (cardMeta && cardMeta.world) || '' } } }],
     getCurrentChatId: () => 'lab_chat',
     getChatId: () => 'lab_chat',
     userId: 'lab_user', name1_: 'Người chơi',
@@ -2185,6 +2186,9 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     messageFormatting: text => labMarkdown(text),
     ...labMakePopup(w),
     // Sách thế giới giả lập (bộ nhớ của Lab): script card tự tạo bằng saveWorldInfo(name, convertCharacterBook(book))
+    // ST thật: script bơm trạng thái vào prompt. Lab không gọi AI nên chỉ lưu lại để script chạy tiếp được.
+    extensionPrompts: {},
+    setExtensionPrompt: (key, value, position, depth, scan, role) => { if (value) ctx.extensionPrompts[key] = { value: String(value), position, depth, scan, role }; else delete ctx.extensionPrompts[key]; },
     saveWorldInfo: async (name, data) => { labWB.books.set(name, wbClone(data)); },
     loadWorldInfo: async name => labWB.books.has(name) ? wbClone(labWB.books.get(name)) : null,
     updateWorldInfoList: async () => {}, reloadWorldInfoEditor: () => {},
@@ -2599,7 +2603,7 @@ function doRender() {
           const fd = f.contentDocument;
           const sc = fd.createElement('script');
           sc.type = 'module';
-          f.__labSrc = labPatchMvuZod(String(it.o.content || ''));
+          f.__labSrc = labPatchMvuZod(String(it.o.content || '').replace(/\bwindow\.top\b/g, 'window.parent'));   // window.top không giả được → trỏ về khung ST giả lập, không chui ra trang Lab
           sc.textContent = f.__labSrc + '\n;try{window.frameElement.__done()}catch(_){}';
           sc.onerror = () => { log(`Script "${nm(it)}" lỗi khi tải/thực thi`, 'e'); fin(); };
           fd.body.appendChild(sc);
