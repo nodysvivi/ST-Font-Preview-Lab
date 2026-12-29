@@ -792,6 +792,67 @@ function collect(j, fIdx) {
   }
 }
 
+function isMvuInternalConfig(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+  if ('额外模型解析配置' in o || '自动清理变量' in o) return true;
+  if (o['通知'] && typeof o['通知'] === 'object' && 'MVU框架加载成功' in o['通知']) return true;
+  if ('兼容性' in o && 'internal' in o) return true;
+  return false;
+}
+
+function parseInitVarContent(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return null;
+  // Bỏ decorator kiểu @@initial_variables nếu có
+  s = s.replace(/^@@[^\n]*\n/gm, '').trim();
+  // Bỏ code fence ```yaml / ```json nếu bị bọc
+  const fence = /^```(?:yaml|yml|json)?\s*\n([\s\S]*?)\n```$/i.exec(s);
+  if (fence) s = fence[1].trim();
+  if (!s) return null;
+  let o = null;
+  try { o = JSON.parse(s); } catch {
+    try { o = (typeof window !== 'undefined' && window.YAML) ? window.YAML.parse(s) : null; } catch { o = null; }
+  }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
+  if (o.stat_data && typeof o.stat_data === 'object' && !Array.isArray(o.stat_data) && Object.keys(o).length <= 3) {
+    o = o.stat_data;
+  }
+  if (!o || typeof o !== 'object' || Array.isArray(o) || isMvuInternalConfig(o)) return null;
+  return o;
+}
+
+function looksLikeStructuredInitVar(txt) {
+  const s = String(txt || '').replace(/^@@[^\n]*\n/gm, '').trim();
+  if (!s) return false;
+  if (parseInitVarContent(s)) return true;
+  if (/^```(?:yaml|yml|json)/i.test(s)) return true;
+  if (/^\s*\{/.test(s)) return true;
+  if (/^#{1,6}\s+/.test(s)) return false; // markdown prose (không phải YAML InitVar)
+  return /^[^\n#:]+:\s*(\S|$)/m.test(s);
+}
+
+function pickInitVarEntry(entries) {
+  if (!Array.isArray(entries) || !entries.length) return null;
+  const nonEmpty = entries.filter(e => e && typeof e.content === 'string' && e.content.trim());
+  const byPrio = [
+    // 1. Comment có [InitVar] hoặc content có @@initial_variables
+    e => /\[\s*initvar\s*\]/i.test(e.comment || '') || /^@@initial_variables\b/im.test(e.content || ''),
+    // 2. Comment chính xác là initvar hoặc chứa initvar (ưu tiên nội dung YAML/JSON)
+    e => /^\s*initvar\s*$/i.test(e.comment || '') && looksLikeStructuredInitVar(e.content),
+    e => /initvar/i.test(e.comment || '') && looksLikeStructuredInitVar(e.content),
+    // 3. Keys chứa initvar NHƯNG bắt buộc content phải parse/trông giống YAML/JSON (tránh dính lorebook prose)
+    e => Array.isArray(e.keys) && e.keys.some(k => /initvar/i.test(String(k || ''))) && looksLikeStructuredInitVar(e.content),
+  ];
+  for (const fn of byPrio) {
+    const hits = nonEmpty.filter(fn);
+    if (!hits.length) continue;
+    // Nếu có nhiều entry cùng hạng, ưu tiên entry parse được thật bằng YAML/JSON
+    const parsedHit = hits.find(e => !!parseInitVarContent(e.content));
+    return parsedHit || hits[0];
+  }
+  return null;
+}
+
 function extractCardMetadata(j) {
   const root = (j && j.data && typeof j.data === 'object') ? j.data : j;
   if (!root || typeof root !== 'object') return null;
@@ -800,14 +861,15 @@ function extractCardMetadata(j) {
   const alts = [].concat(Array.isArray(root.alternate_greetings) ? root.alternate_greetings : [], (root !== j && Array.isArray(j.alternate_greetings)) ? j.alternate_greetings : []);
   const seenG = new Set();
   const greetings = [first_mes, ...alts].filter(g => typeof g === 'string' && g.trim() && !seenG.has(g) && seenG.add(g));
-  let initvarYaml = '';
-  const entries = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book.entries : [];
-  const initEntry = entries.find(e => /initvar/i.test(e.comment || '') || (Array.isArray(e.keys) && e.keys.some(k => /initvar/i.test(k))));
-  if (initEntry && initEntry.content) initvarYaml = initEntry.content;
+  const book = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book
+    : (j.character_book && Array.isArray(j.character_book.entries)) ? j.character_book : null;
+  const entries = book ? book.entries : [];
+  const initEntry = pickInitVarEntry(entries);
+  const initvarYaml = (initEntry && initEntry.content) ? initEntry.content : '';
+  const initvarName = (initEntry && initEntry.comment) ? initEntry.comment : '';
   if (!name && !first_mes && !initvarYaml && !greetings.length) return null;
   const world = (root.extensions && root.extensions.world) || '';
-  const book = (root.character_book && Array.isArray(root.character_book.entries)) ? root.character_book : null;
-  return { name, first_mes, greetings, initvarYaml, world, book, extensions: root.extensions || {} };
+  return { name, first_mes, greetings, initvarYaml, initvarName, world, book, extensions: root.extensions || {} };
 }
 
 async function loadFiles(fileList) {
@@ -834,7 +896,8 @@ async function loadFiles(fileList) {
           $('#card-badge').textContent = meta.name;
           $('#card-badge').hidden = false;
         }
-        if (meta.initvarYaml && ($('#vars').value.trim() === '{"stat_data":{}}' || !$('#vars').value.trim())) {
+        let curSd = null; try { curSd = JSON.parse($('#vars').value || '{}').stat_data; } catch {}
+        if (meta.initvarYaml && (!curSd || !Object.keys(curSd).length || isMvuInternalConfig(curSd))) {
           loadInitVarFromCard(true);
         }
         if (meta.first_mes) {
@@ -1149,27 +1212,37 @@ function labPatchMvuZod(src) {
 }
 window.__labOnSchema = () => {
   try {
-    const sd = labSchemaDefaults(); if (!sd) return;
     let cur = {}; try { cur = JSON.parse($('#vars').value || '{}').stat_data || {}; } catch {}
-    const ck = Object.keys(cur);
-    if (ck.length && Object.keys(sd).some(k => ck.includes(k))) return;   // đã có dữ liệu thuộc schema của card → giữ nguyên
+    const hasValidCur = cur && typeof cur === 'object' && Object.keys(cur).length > 0 && !isMvuInternalConfig(cur);
+    if (hasValidCur) return;   // đã có stat_data hợp lệ (ví dụ từ [InitVar]) → giữ nguyên, không ghi đè
+    if (cardMeta && cardMeta.initvarYaml && parseInitVarContent(cardMeta.initvarYaml)) {
+      loadInitVarFromCard(true);
+      try { render(); } catch (_) {}
+      return;
+    }
+    const sd = labSchemaDefaults(); if (!sd) return;
     loadSchemaDefaults(true);
     try { render(); } catch (_) {}
   } catch (_) {}
 };
 
-/* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): trong các z.object ghi nhận được, chọn schema parse({}) thành công
-   và cho mặc định ĐẦY ĐỦ nhất – schema gốc chứa mọi schema con nên luôn lớn nhất (cài đặt nội bộ của chính MVU nhỏ hơn nhiều, tránh chọn nhầm).
-   MVU thật dùng đúng giá trị mặc định/prefault này để khởi tạo biến ở tầng đầu. */
+/* stat_data mặc định suy ra từ schema Zod của card (registerMvuSchema): chỉ ưu tiên schema card tự đăng ký,
+   và LOẠI BỎ hoàn toàn schema cài đặt nội bộ của chính MVU (通知 / 额外模型解析配置 / 自动清理变量 / 兼容性 / internal). */
 function labSchemaDefaults() {
   if (window.__labSchema) {
-    try { const r = window.__labSchema.safeParse({}); if (r.success && r.data && typeof r.data === 'object') return JSON.parse(JSON.stringify(r.data)); } catch (_) {}
+    try {
+      const r = window.__labSchema.safeParse({});
+      if (r.success && r.data && typeof r.data === 'object' && !isMvuInternalConfig(r.data)) {
+        return JSON.parse(JSON.stringify(r.data));
+      }
+    } catch (_) {}
   }
   let best = null, bestLen = 0;
   (window.__labZ || []).forEach(s => {
     try {
       const r = s.safeParse({});
       if (!r.success || !r.data || typeof r.data !== 'object') return;
+      if (isMvuInternalConfig(r.data)) return;
       const j = JSON.stringify(r.data);
       if (j.length > bestLen) { bestLen = j.length; best = j; }
     } catch (_) {}
@@ -1225,7 +1298,8 @@ function applyGreeting(v) {
   if (iv) { f.vars = JSON.stringify(iv, null, 2); log('Lời chào #' + i + ': đã nạp [initvar] nằm trong lời chào vào biến tầng #' + curFloor, 'ok'); }
   else if (iv === undefined) log('Lời chào #' + i + ': có <initvar> nhưng không parse được (JSON/YAML)', 'e');
   else if (cardMeta.initvarYaml) {
-    try { const y = window.YAML.parse(cardMeta.initvarYaml); if (y && typeof y === 'object') f.vars = JSON.stringify({ stat_data: y }, null, 2); } catch {}
+    const y = parseInitVarContent(cardMeta.initvarYaml);
+    if (y) f.vars = JSON.stringify({ stat_data: y }, null, 2);
   }
   loadCur(); refreshFloorUI(); render();
 }
@@ -1233,22 +1307,29 @@ function applyGreeting(v) {
 function loadInitVarFromCard(silent = false) {
   if (!cardMeta || !cardMeta.initvarYaml) {
     if (!silent) toast('Card hiện tại không có mục [initvar] trong Lorebook', true);
-    return;
+    return false;
   }
   try {
-    const parsed = window.YAML ? window.YAML.parse(cardMeta.initvarYaml) : null;
-    if (parsed && typeof parsed === 'object') {
+    const parsed = parseInitVarContent(cardMeta.initvarYaml);
+    if (parsed) {
       $('#vars').value = JSON.stringify({ stat_data: parsed }, null, 2);
+      if (floors[curFloor]) floors[curFloor].vars = $('#vars').value;
+      const lbl = cardMeta.initvarName ? ` (${cardMeta.initvarName})` : '';
+      log('Đã nạp [InitVar]' + lbl + ' thành stat_data (' + Object.keys(parsed).length + ' mục gốc)', 'ok');
       if (!silent) { toast('Đã nạp [initvar] thành stat_data'); render(); }
+      return true;
     }
+    log('Không thể parse nội dung [InitVar] thành đối tượng YAML/JSON hợp lệ', 'e');
+    if (!silent) toast('Nội dung [InitVar] không hợp lệ', true);
   } catch (e) {
-    if (!silent) log('Lỗi parse [initvar]: ' + e.message, 'e');
+    log('Lỗi parse [initvar]: ' + e.message, 'e');
   }
+  return false;
 }
 
 function loadMiraMockData(silent = false) {
+  if (cardMeta && cardMeta.initvarYaml && parseInitVarContent(cardMeta.initvarYaml)) return loadInitVarFromCard(silent);
   if (labSchemaDefaults()) return loadSchemaDefaults(silent);
-  if (cardMeta && cardMeta.initvarYaml) return loadInitVarFromCard(silent);
   const mock = {
     stat_data: {
       "Trạng thái người chơi": {
@@ -2186,10 +2267,17 @@ function createHostShim(w, rawMsg, varsObj, mesId, allFloors) {
     events: { VARIABLE_UPDATE_ENDED: 'VARIABLE_UPDATE_ENDED', VARIABLE_UPDATE_STARTED: 'VARIABLE_UPDATE_STARTED' },
     getMvuData: (opt) => {
       const v = (opt && opt.type === 'message') ? scopeOf(opt) : varsObj;
-      if (!v.stat_data) v.stat_data = {};
+      if (!v.stat_data || isMvuInternalConfig(v.stat_data)) v.stat_data = {};
       if (!Object.keys(v.stat_data).length) {
-        const sd = labSchemaDefaults();
-        if (sd) { v.stat_data = sd; log('stat_data trống → khởi tạo từ schema Zod của card (như MVU thật làm ở tầng đầu)'); try { done(v); } catch (_) {} }
+        const iv = (cardMeta && cardMeta.initvarYaml) ? parseInitVarContent(cardMeta.initvarYaml) : null;
+        if (iv) {
+          v.stat_data = iv;
+          log('stat_data trống → khởi tạo từ [InitVar] của card');
+          try { done(v); } catch (_) {}
+        } else {
+          const sd = labSchemaDefaults();
+          if (sd) { v.stat_data = sd; log('stat_data trống → khởi tạo từ schema Zod của card (như MVU thật làm ở tầng đầu)'); try { done(v); } catch (_) {} }
+        }
       }
       return { stat_data: v.stat_data, initialized_lorebooks: {} };
     },
