@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ST Preview Lab v2 · Card & Regex Inspector</title>
+<title>ST Preview Lab v3 · Card & Regex Inspector</title>
 <link rel="icon" type="image/png" href="./favicon.png">
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"></script>
 <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/showdown@2.1.0/dist/showdown.min.js"></script>
@@ -1709,16 +1709,32 @@ function applyRegexPipeline(rawText, isUser) {
   return text;
 }
 
-function buildSubIframeRuntimeScript() {
+function buildSubIframeRuntimeScript(isScriptIframe) {
   return `<script>
 (function(){
   try {
     var P = window.parent;
+    var __isSc = ${isScriptIframe ? 'true' : 'false'};
     if (P) {
-      // Nút script: gắn theo đúng script này (iframe script có data-lab-sid), giống getButtonEvent/getScriptButtons của Tavern Helper
-      var SID = '';
-      try { SID = (window.frameElement && window.frameElement.dataset && window.frameElement.dataset.labSid) || ''; } catch(e) {}
+      var FE = null;
+      try { FE = window.frameElement; } catch(e) {}
+      // Đúng chuẩn JS Slash Runner: trong iframe script, $ / jQuery trỏ vào trang SillyTavern cha
+      if (__isSc && P.$) { window.$ = P.$; window.jQuery = P.jQuery || P.$; }
+      var SID = '', SNAME = '', INAME = '';
+      try {
+        if (FE) {
+          SID = (FE.dataset && (FE.dataset.labRealId || FE.dataset.labSid)) || '';
+          SNAME = (FE.dataset && FE.dataset.labScript) || '';
+          INAME = FE.name || (FE.dataset && FE.dataset.labIfname) || '';
+        }
+      } catch(e) {}
+      var BSID = '';
+      try { BSID = (FE && FE.dataset && FE.dataset.labSid) || ''; } catch(e) {}
       if (SID) window.getScriptId = function() { return SID; };
+      if (SNAME) window.getScriptName = function() { return SNAME; };
+      if (INAME) window.getIframeName = function() { return INAME; };
+      // Nút script: gắn theo đúng script này (iframe script có data-lab-sid), giống getButtonEvent/getScriptButtons của Tavern Helper
+      SID = BSID || SID;
       if (SID && P.__labBtn) {
         var LB = P.__labBtn;
         var setBtns = function(a, b) { LB.replace(SID, Array.isArray(a) ? a : b); };
@@ -1744,12 +1760,13 @@ function buildSubIframeRuntimeScript() {
       var bindG = function(n){ try { Object.defineProperty(window, n, { get: function(){ return P[n]; }, configurable: true }); } catch(e) {} };
       window.waitGlobalInitialized = function(n){ return P.waitGlobalInitialized(n).then(function(r){ bindG(n); return r; }); };
       window.initializeGlobal = function(n, v){ P.initializeGlobal(n, v); bindG(n); };
-      var apis = ['Mvu','TavernHelper','SillyTavern','eventOn','eventOnce','eventMakeFirst',
+      var apis = ['Mvu','TavernHelper','SillyTavern','eventOn','eventOnce','eventMakeFirst','eventEmit','eventEmitAndWait','eventRemoveListener',
         'tavern_events','iframe_events','getVariables','getAllVariables','replaceVariables',
-        'updateVariablesWith','insertOrAssignVariables','getLastMessageId','getCurrentMessageId',
-        'getChatMessages','setChatMessages','createChatMessages','substitudeMacros',
+        'updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getLastMessageId','getCurrentMessageId',
+        'getChatMessages','setChatMessages','createChatMessages','substitudeMacros','formatAsDisplayedMessage','getAllEnabledScriptButtons',
+        'getTavernRegexes','getTavernHelperVersion','getFrontendVersion','getTavernVersion','showdown',
         'triggerSlash','waitGlobalInitialized','initializeGlobal','toastr','errorCatched',
-        'getScriptId','getIframeName','getScriptButtons','replaceScriptButtons','appendInexistentScriptButtons','getButtonEvent','getScriptInfo','replaceScriptInfo'];
+        'getScriptId','getScriptName','getIframeName','getScriptButtons','replaceScriptButtons','appendInexistentScriptButtons','getButtonEvent','getScriptInfo','replaceScriptInfo'];
       apis.forEach(function(k){ if (P[k] !== undefined && window[k] === undefined) window[k] = P[k]; });
     }
   } catch(e) { console.warn('TH-render runtime inherit failed', e); }
@@ -1777,14 +1794,24 @@ function buildSubIframeRuntimeScript() {
   }
   window.addEventListener('error', function(e){ if (/ResizeObserver loop/i.test(e.message || '')) { e.stopImmediatePropagation(); return; } try { P0 = window.parent; var dg = __labDiagnose(e.message, e.lineno, e.colno); var key = dg.who + '|' + e.message + '|' + e.lineno + ':' + e.colno; var n = (__labErrSeen[key] = (__labErrSeen[key] || 0) + 1); if (n === 2) { P0.log('↻ Lỗi trên lặp lại (thường do setInterval) – ẩn các lần sau: ' + e.message, 'w'); return; } if (n > 2) return; P0.log('Lỗi trong ' + dg.who + ': ' + e.message + '\\n  vị trí: dòng ' + e.lineno + ', cột ' + e.colno + (dg.code ? '\\n  code: ' + dg.code.slice(0, 220) : '') + (dg.verdict ? '\\n  ' + dg.verdict : '') + (e.error && e.error.stack ? '\\n' + e.error.stack : ''), 'e'); } catch(x){} });
   var P0;
+  function syncVpVar(){
+    try {
+      var P1 = window.parent;
+      var vh = (P1 && P1.innerHeight) ? P1.innerHeight : 0;
+      if (vh > 0) document.documentElement.style.setProperty('--TH-viewport-height', (vh / 100) + 'px');
+    } catch(e){}
+  }
   function notifyHeight(){
     try {
+      if (${isScriptIframe ? 'true' : 'false'}) return;
       var fe = window.frameElement;
       if (!fe) return;
+      syncVpVar();
       var h = Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0);
       if (h > 0) fe.style.height = h + 'px';
     } catch(e){}
   }
+  try { syncVpVar(); window.parent && window.parent.addEventListener && window.parent.addEventListener('resize', syncVpVar); } catch(e){}
   window.addEventListener('DOMContentLoaded', function(){
     notifyHeight();
     if (window.ResizeObserver && document.body) {
@@ -1797,24 +1824,33 @@ function buildSubIframeRuntimeScript() {
 <\/script>`;
 }
 
-function buildSrcdocHtml(fragmentHtml) {
+function buildSrcdocHtml(fragmentHtml, isScriptIframe) {
   let html = fragmentHtml.trim();
-  const runtimeLibs =
-    `<meta charset="utf-8">` +
-    `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"><\/script>` +
-    `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"><\/script>` +
-    `<script>(function(){var _=window._;if(!_)return;function w(n){var o=_[n];_[n]=function(f){if(typeof f!=='function'){console.warn('[Lab] _.'+n+' nhận giá trị không phải hàm, đã thay bằng hàm rỗng');var z=function(){};z.cancel=z.flush=function(){};return z}return o.apply(this,arguments)}}w('debounce');w('throttle')})();<\/script>` +
-    `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"><\/script>` +
-    buildSubIframeRuntimeScript();
+  if (!isScriptIframe) {
+    // JS Slash Runner đổi vh trong min-height sang --TH-viewport-height để tránh vòng lặp giãn chiều cao iframe
+    html = html.replace(/(min-height\s*:\s*)(-?\d+(?:\.\d+)?)vh\b/gi, '$1calc($2 * var(--TH-viewport-height, 1vh))');
+  }
+  const runtimeLibs = isScriptIframe
+    ? `<meta charset="utf-8">` +
+      `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"><\/script>` +
+      `<script>(function(){var _=window._;if(!_)return;function w(n){var o=_[n];_[n]=function(f){if(typeof f!=='function'){console.warn('[Lab] _.'+n+' nhận giá trị không phải hàm, đã thay bằng hàm rỗng');var z=function(){};z.cancel=z.flush=function(){};return z}return o.apply(this,arguments)}}w('debounce');w('throttle')})();<\/script>` +
+      `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"><\/script>` +
+      buildSubIframeRuntimeScript(true)
+    : `<meta charset="utf-8">` +
+      `<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css">` +
+      `<style>*,*::before,*::after{box-sizing:border-box}body{margin:0;overflow:hidden}</style>` +
+      `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"><\/script>` +
+      `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"><\/script>` +
+      `<script>(function(){var _=window._;if(!_)return;function w(n){var o=_[n];_[n]=function(f){if(typeof f!=='function'){console.warn('[Lab] _.'+n+' nhận giá trị không phải hàm, đã thay bằng hàm rỗng');var z=function(){};z.cancel=z.flush=function(){};return z}return o.apply(this,arguments)}}w('debounce');w('throttle')})();<\/script>` +
+      `<script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"><\/script>` +
+      buildSubIframeRuntimeScript(false);
 
   if (/<head\b[^>]*>/i.test(html)) {
     html = html.replace(/<head\b([^>]*)>/i, `<head$1>${runtimeLibs}`);
   } else if (/<html\b[^>]*>/i.test(html)) {
-    html = html.replace(/<html\b([^>]*)>/i, `<html$1><head>${runtimeLibs}<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-</head>`);
+    html = html.replace(/<html\b([^>]*)>/i, `<html$1><head>${runtimeLibs}</head>`);
   } else {
-    html = `<!doctype html><html><head>${runtimeLibs}<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-</head><body>${html}</body></html>`;
+    html = `<!doctype html><html><head>${runtimeLibs}</head><body>${html}</body></html>`;
   }
   if (!/<!doctype/i.test(html)) html = '<!doctype html>' + html;
   return html;
@@ -1910,7 +1946,8 @@ function labMarkdown(src) {
   return labMiniMarkdown(src);
 }
 
-function parseContentToDomNodes(processedText, doc) {
+function parseContentToDomNodes(processedText, doc, mesId = 0) {
+  let iframeSeq = 0;
   const frag = doc.createDocumentFragment();
   // Khớp chính xác codeblock đóng ở đầu dòng (hoặc sau </body>/</html>) để không bị cắt nhầm bởi ``` nằm trong chuỗi JS minified
   const blockRe = /(?:^|\n)[ \t]*```[a-zA-Z0-9_-]*[ \t]*\n([\s\S]*?(?:<\/body>|<\/html>))\s*```(?=[ \t]*(?:\n|$))|(?:^|\n)[ \t]*```[a-zA-Z0-9_-]*[ \t]*\n([\s\S]*?)\n[ \t]*```(?=[ \t]*(?:\n|$))|(<head\b[\s\S]*?<\/body>)|(<html\b[\s\S]*?<\/html>)/gi;
@@ -1930,15 +1967,23 @@ function parseContentToDomNodes(processedText, doc) {
       appendInlineHtmlOrText(processedText.slice(lastIdx, m.index));
     }
     const inner = (m[1] || m[2] || m[3] || m[4] || '').trim();
-    if (/<(?:head|body|html|script|style|div|section|article)\b/i.test(inner)) {
+    if (/html>|<head\b|<body\b/i.test(inner)) {
       const wrap = doc.createElement('div');
       wrap.className = 'TH-render';
       const iframe = doc.createElement('iframe');
+      iframe.name = `TH-message--${mesId}--${iframeSeq++}`;
+      iframe.dataset.labIfname = iframe.name;
       iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-modals allow-forms allow-popups allow-downloads');
       iframe.style.cssText = 'width:100%;min-height:120px;border:0;display:block;background:transparent;';
-      iframe.srcdoc = buildSrcdocHtml(inner);
+      iframe.srcdoc = buildSrcdocHtml(inner, false);
       wrap.appendChild(iframe);
       frag.appendChild(wrap);
+    } else if (/<(?:script|style|div|section|article)\b/i.test(inner)) {
+      // JS Slash Runner thật: HTML không có html>/<head>/<body> sẽ chạy inline trong .mes_text, không tạo iframe riêng
+      const inlineWrap = doc.createElement('div');
+      inlineWrap.className = 'lab-inline-html';
+      inlineWrap.innerHTML = inner;
+      frag.appendChild(inlineWrap);
     } else {
       appendInlineHtmlOrText(m[0]);
     }
@@ -2552,6 +2597,43 @@ function render(force) {
   markDirty(false);
   doRender();
 }
+/* Thay window.top -> window.parent CHỈ ngoài chuỗi JS & comment, tránh sửa nhầm nội dung HTML/chữ trong biến UI_HTML */
+function labReplaceTopSafe(code) {
+  let out = '', i = 0, n = code.length;
+  while (i < n) {
+    const c = code[i], nx = code[i + 1];
+    if (c === '"' || c === "'" || c === '`') {
+      const q = c; out += c; i++;
+      while (i < n) {
+        const ch = code[i]; out += ch;
+        if (ch === '\\' && i + 1 < n) { out += code[i + 1]; i += 2; continue; }
+        i++;
+        if (ch === q) break;
+      }
+      continue;
+    }
+    if (c === '/' && nx === '/') {
+      const e = code.indexOf('\n', i);
+      if (e < 0) { out += code.slice(i); break; }
+      out += code.slice(i, e + 1); i = e + 1; continue;
+    }
+    if (c === '/' && nx === '*') {
+      const e = code.indexOf('*/', i + 2);
+      if (e < 0) { out += code.slice(i); break; }
+      out += code.slice(i, e + 2); i = e + 2; continue;
+    }
+    if (c === 'w' && code.startsWith('window.top', i)) {
+      const prev = i > 0 ? code[i - 1] : '';
+      const after = code[i + 10] || '';
+      if (!/[\w$]/.test(prev) && !/[\w$]/.test(after)) {
+        out += 'window.parent'; i += 10; continue;
+      }
+    }
+    out += c; i++;
+  }
+  return out;
+}
+
 function doRender() {
   if (!window.__ST_MODULES_READY__) {
     window.addEventListener('st-modules-ready', render, { once: true });
@@ -2589,8 +2671,12 @@ function doRender() {
       const f = d.createElement('iframe');
       f.setAttribute('sandbox', SBOX);
       f.style.cssText = 'display:none';
+      const safeSName = nm(it).replace(/[^\w\u00C0-\u1EF9-]+/g, '_');
+      f.name = `TH-script--${safeSName}--${it.o.id || idx}`;
+      f.dataset.labIfname = f.name;
       f.dataset.labScript = nm(it);
       f.dataset.labSid = 's' + idx;
+      f.dataset.labRealId = String(it.o.id || ('s' + idx));
       try { w.__labSeedScriptData('s' + idx, it.o.data); } catch (e) { log(`${nm(it)}: không nạp được data script – ${e.message}`, 'e'); }
       let fin;
       const done = new Promise(res => { fin = res; });
@@ -2603,13 +2689,15 @@ function doRender() {
           const fd = f.contentDocument;
           const sc = fd.createElement('script');
           sc.type = 'module';
-          f.__labSrc = labPatchMvuZod(String(it.o.content || '').replace(/\bwindow\.top\b/g, 'window.parent'));   // window.top không giả được → trỏ về khung ST giả lập, không chui ra trang Lab
+          // Tự bóc fence ``` bọc ngoài content (chuẩn JS Slash Runner)
+          let rawCode = String(it.o.content || '').replace(/^\s*\`\`\`[a-zA-Z0-9_-]*[ \t]*\r?\n/, '').replace(/\r?\n\s*\`\`\`\s*$/, '');
+          f.__labSrc = labPatchMvuZod(labReplaceTopSafe(rawCode));
           sc.textContent = f.__labSrc + '\n;try{window.frameElement.__done()}catch(_){}';
           sc.onerror = () => { log(`Script "${nm(it)}" lỗi khi tải/thực thi`, 'e'); fin(); };
           fd.body.appendChild(sc);
         } catch (e) { log(`${nm(it)}: ${e.message}`, 'e'); fin(); }
       };
-      f.srcdoc = buildSrcdocHtml('');
+      f.srcdoc = buildSrcdocHtml('', true);
       try { d.body.appendChild(f); } catch (e) { log(`${nm(it)}: ${e.message}`, 'e'); fin(); }
     });
 
@@ -2618,7 +2706,7 @@ function doRender() {
       setTimeout(() => {
         if (token !== renderToken || fr.contentWindow !== w) return;
         ['APP_READY', 'CHAT_CHANGED'].forEach(ev => w.__emit(ev, mesId));
-        mesText.appendChild(parseContentToDomNodes(processed, d));
+        mesText.appendChild(parseContentToDomNodes(processed, d, mesId));
         ['MESSAGE_RECEIVED', 'CHARACTER_MESSAGE_RENDERED', 'MESSAGE_UPDATED'].forEach(ev => w.__emit(ev, mesId));
       }, 300);
       setTimeout(() => { if (token === renderToken) scan(); }, 1000);
@@ -2628,48 +2716,20 @@ function doRender() {
   };
 
   fr.srcdoc = `<!doctype html><html><head><meta charset="utf-8"><style>
-    body{margin:0;padding:12px;background:${bg};color:${fg};font:15px/1.65 system-ui,-apple-system,sans-serif}
-    .mes_text{display:flex;flex-direction:column;gap:10px}
-    .TH-render{width:100%}
-    #form_sheld{min-height:30px}
-    /* Giống ST thật: trang cao đủ khung, thanh nhập (form_sheld) nằm sát đáy -> panel dock (HUD trạng thái...) có chỗ bung lên */
-    html{height:100%}
-    body{box-sizing:border-box;height:100%;min-height:100%}
+    :root{--TH-viewport-height:1vh}
+    html,body{height:100%;min-height:100%;margin:0;box-sizing:border-box}
+    body{padding:12px;background:${bg};color:${fg};font:15px/1.65 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
     #sheld{min-height:100%;display:flex;flex-direction:column}
     #chat{flex:1 1 auto;min-height:0}
-    #form_sheld{flex:none}
-  
-/* ===== Theme A · Studio tối giản ===== */
-body{font-family:Inter,system-ui,-apple-system,"Segoe UI",sans-serif}
-button,select,input,textarea{border-radius:10px}
-button.sm{padding:6px 11px;font-size:12px;min-height:34px}
-header{padding:12px 14px;gap:8px;background:var(--bg);border-bottom:1px solid var(--border)}
-.brand b{font-size:14px;font-weight:600}
-button.pri{border-radius:10px;min-height:38px}
-.vp-grp{border-radius:10px}
-.stage-tabs{margin:10px 14px 0;padding:3px;gap:2px;border:0;border-radius:10px;background:var(--panel)}
-.stab{flex:1;text-align:center;border-radius:8px;padding:8px 6px;border:0}
-.stab.on{background:var(--panel2);border:0}
-.stage-tools{flex:100%;margin:6px 0 2px;padding:0 4px}
-.preview-wrap{padding:10px 14px}
-.preview-frame-shell{border-radius:14px;background:var(--panel);border-color:#23252c}
-.sidebar{background:var(--panel)}
-.item.sel{border-left-color:var(--accent)}
-.font-dock,.fd-bar,.stage-tabs{border-color:var(--border)}
-#grip{border-radius:0;background:var(--panel)}
-.navA{display:contents}
-@media(max-width:920px){
-  body{padding-bottom:calc(56px + env(safe-area-inset-bottom,0px))}
-  .navA{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));position:fixed;left:0;right:0;bottom:0;z-index:30;background:var(--bg);border-top:1px solid #23252c;padding:6px 8px calc(6px + env(safe-area-inset-bottom,0px))}
-  .navA button{border:0;background:none;color:#c9cad3;font-size:11.5px;min-height:44px;padding:4px}
-  .navA button:hover{color:var(--accent)}
-}
-</style>
+    .mes_text{display:flex;flex-direction:column;gap:10px}
+    .TH-render{width:100%}
+    .lab-inline-html{width:100%}
+    #form_sheld{flex:none;min-height:30px}
+  </style>
   <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/jquery@3.7.1/dist/jquery.min.js"><\/script>
   <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/lodash@4.17.21/lodash.min.js"><\/script>
   <script>(function(){var _=window._;if(!_)return;function w(n){var o=_[n];_[n]=function(f){if(typeof f!=='function'){console.warn('[Lab] _.'+n+' nhận giá trị không phải hàm, đã thay bằng hàm rỗng');var z=function(){};z.cancel=z.flush=function(){};return z}return o.apply(this,arguments)}}w('debounce');w('throttle')})();<\/script>
   <script crossorigin="anonymous" src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"><\/script>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 </head>
   <body>
     <div id="sheld">
@@ -3210,7 +3270,36 @@ function applyFontOverridesToObject(obj, pairs) {
     if (isScript) {
       const m = /\/\* ST Preview Lab: tải font \*\/\n;\(\(\)=>\{try\{const D=[^\n]*?(\[[^\]]*\])\.forEach[^\n]*\n/.exec(out);
       if (m) { try { JSON.parse(m[1]).forEach(x => need.add(x)); } catch {} out = out.replace(m[0], ''); }
-      out = loaderFor([...need]) + out;
+      // Chèn <link> Google Fonts TRỰC TIẾP vào <head> của HTML nhúng (srcdoc / UI_HTML) nếu script có nhúng trang HTML độc lập
+      const fl = [...need].map(n => ({ n, u: gfUrl(n) }));
+      const hasEmbeddedHtml = /(?:\\u003c|<)head\b/i.test(out);
+      let injectedEmbedded = false;
+      if (hasEmbeddedHtml && fl.length) {
+        // Bắt thẻ <head...> (kể cả dạng escape \u003chead...> hoặc <head> trong template/JSON string)
+        const headRe = /((?:\\u003c|<)head\b[^>]*>)/gi;
+        out = out.replace(headRe, (full, tag, off) => {
+          // Bỏ qua nếu là thẻ Regex literal kiểu /<head.../
+          const ctxBefore = out.slice(Math.max(0, off - 8), off);
+          if (/\/\^?$/.test(ctxBefore)) return full;
+          // Nhận diện kiểu escape dấu nháy ở đoạn ngay trước <head>
+          const lineStart = out.lastIndexOf('\n', off) + 1;
+          const prefix = out.slice(lineStart, off);
+          const inEscJson = /\\"/.test(out.slice(Math.max(0, off - 200), off + 200));
+          const lt = tag.startsWith('\\u003c') ? '\\u003c' : '<';
+          const q = inEscJson ? '\\"' : (openQuotes(prefix).has('"') ? "'" : '"');
+          const links = fl
+            .filter(x => !out.includes(x.u))
+            .map(x => `${lt}link rel=${q}stylesheet${q} href=${q}${x.u}${q}>`)
+            .join('');
+          if (!links) return full;
+          injectedEmbedded = true;
+          return full + links;
+        });
+      }
+      // Giữ loader ở parent khi script không phải thuần iframe nhúng (hoặc để đồng thời hỗ trợ DOM trang ST cha)
+      if (!injectedEmbedded || /\$\(|document\.body\.append|shadowRoot|attachShadow/.test(out)) {
+        out = loaderFor([...need]) + out;
+      }
     } else if (!cssOnly) {
       // Link Google Fonts PHẢI nằm TRONG khối mã (```...```) vì chỉ phần trong khối được render vào iframe TH-render;
       // link đứng ngoài khối chỉ nạp font cho trang chat cha nên iframe không thấy.
