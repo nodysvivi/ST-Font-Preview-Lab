@@ -596,8 +596,9 @@ button.pri{border-radius:10px;min-height:38px}
     <label id="ex-name-l">Trường name <input id="ex-name" style="width:100%" oninput="if(!exTouched)$('#ex-file').value=this.value"></label>
     <label>Tên file <input id="ex-file" style="width:100%" oninput="exTouched=true"></label>
     <button class="sheet-opt" onclick="exJson()"><b>Tải JSON</b></button>
-    <button class="sheet-opt" id="ex-png-b" onclick="$('#ex-img').click()"><b>Chọn ảnh và tải PNG</b><small>Ảnh PNG / JPG / WebP, nhúng card vào rồi tải về</small></button>
-    <input id="ex-img" type="file" accept="image/*" hidden onchange="exPng(this)">
+    <button class="sheet-opt" id="ex-orig-b" onclick="exPng(exCur().png)"><b>Tải PNG với ảnh gốc</b><small>Giữ ảnh của card đã nạp, ghi dữ liệu mới vào</small></button>
+    <button class="sheet-opt" id="ex-png-b" onclick="$('#ex-img').click()"><b>Chọn ảnh khác và tải PNG</b><small>Ảnh PNG / JPG / WebP, nhúng card vào rồi tải về</small></button>
+    <input id="ex-img" type="file" accept="image/*" hidden onchange="exPng(this.files[0]); this.value=''">
     <button class="sm" onclick="closeExSheet()" style="align-self:center;min-width:96px">Đóng</button>
   </div>
 </div>
@@ -896,7 +897,7 @@ async function loadFiles(fileList) {
         j = JSON.parse(await file.text());
       }
       const fIdx = files.length;
-      files.push({ name: file.name, j });
+      files.push({ name: file.name, j, png: /\.png$/i.test(file.name) || file.type === 'image/png' ? file : null });
       const prev = items.length;
       collect(j, fIdx);
       const meta = extractCardMetadata(j);
@@ -3493,6 +3494,7 @@ function exFill() {
   $('#ex-file').value = card ? ($('#ex-name').value || base) : base + '.fixed';
   $('#ex-name-l').style.display = card ? '' : 'none';
   $('#ex-png-b').style.display = card ? '' : 'none';
+  $('#ex-orig-b').style.display = card && f.png ? '' : 'none';
 }
 function exBuild() {
   const clone = JSON.parse(JSON.stringify(exCur().j));
@@ -3523,8 +3525,7 @@ function exChunk(key, obj) {
   v.setUint32(0, body.length - 4); out.set(body, 4); v.setUint32(body.length + 4, exCrc(body));
   return out;
 }
-async function exPng(input) {
-  const img = input.files[0]; input.value = '';
+async function exPng(img) {
   if (!img) return;
   try {
     let card = exBuild();
