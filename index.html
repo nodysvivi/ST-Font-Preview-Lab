@@ -589,6 +589,18 @@ button.pri{border-radius:10px;min-height:38px}
     <button class="sm" onclick="closeDlSheet()" style="align-self:center;min-width:96px">Đóng</button>
   </div>
 </div>
+<div id="ex-sheet" class="sheet" onclick="if(event.target===this)closeExSheet()">
+  <div class="sheet-box">
+    <div class="sheet-title"><b>Xuất card / script</b></div>
+    <label id="ex-pick-l">File nguồn <select id="ex-pick" style="width:100%" onchange="exFill()"></select></label>
+    <label id="ex-name-l">Trường name <input id="ex-name" style="width:100%" oninput="if(!exTouched)$('#ex-file').value=this.value"></label>
+    <label>Tên file <input id="ex-file" style="width:100%" oninput="exTouched=true"></label>
+    <button class="sheet-opt" onclick="exJson()"><b>Tải JSON</b></button>
+    <button class="sheet-opt" id="ex-png-b" onclick="$('#ex-img').click()"><b>Chọn ảnh và tải PNG</b><small>Ảnh PNG / JPG / WebP, nhúng card vào rồi tải về</small></button>
+    <input id="ex-img" type="file" accept="image/*" hidden onchange="exPng(this)">
+    <button class="sm" onclick="closeExSheet()" style="align-self:center;min-width:96px">Đóng</button>
+  </div>
+</div>
 <div id="toast"></div>
 
 <script>
@@ -3459,18 +3471,89 @@ function applyFontOverridesToObject(obj, pairs) {
   return added;
 }
 
+let exTouched = false;
+const exCur = () => files[+$('#ex-pick').value];
+const exIsCard = j => !!(j && !Array.isArray(j) && typeof ((j.data || j).name) === 'string' && ('first_mes' in (j.data || j) || 'description' in (j.data || j)));
 function exportAll() {
   if (!files.length) return toast('Chưa có file nào để xuất.', true);
-  const pairs = fontPairs();
-  const addedTotal = new Set();
-  files.forEach((f, i) => {
-    const clone = JSON.parse(JSON.stringify(f.j));
-    applyFontOverridesToObject(clone, pairs).forEach(x => addedTotal.add(x));
-    const name = f.name.replace(/\.(json|png)$/i, '') + '.fixed.json';
-    setTimeout(() => saveBlob(JSON.stringify(clone, null, 2), name, 'application/json'), i * 400);  // giãn cách để Chrome Android không chặn tải nhiều file
-  });
-  log('Đã xuất ' + files.length + ' file JSON an toàn. ' + (addedTotal.size ? 'Đã thêm Google Fonts: ' + [...addedTotal].join(', ') : ''), 'ok');
-  toast('Đã xuất xong JSON!');
+  const sel = $('#ex-pick');
+  sel.textContent = '';
+  files.forEach((f, i) => sel.add(new Option(f.name, i)));
+  const first = files.findIndex(f => exIsCard(f.j));
+  sel.value = Math.max(first, 0);
+  $('#ex-pick-l').style.display = files.length > 1 ? '' : 'none';
+  exFill();
+  $('#ex-sheet').classList.add('open');
+}
+function closeExSheet() { $('#ex-sheet').classList.remove('open'); }
+function exFill() {
+  const f = exCur(), card = exIsCard(f.j), base = f.name.replace(/\.(json|png)$/i, '');
+  exTouched = false;
+  $('#ex-name').value = card ? (f.j.data || f.j).name : '';
+  $('#ex-file').value = card ? ($('#ex-name').value || base) : base + '.fixed';
+  $('#ex-name-l').style.display = card ? '' : 'none';
+  $('#ex-png-b').style.display = card ? '' : 'none';
+}
+function exBuild() {
+  const clone = JSON.parse(JSON.stringify(exCur().j));
+  applyFontOverridesToObject(clone, fontPairs());
+  if (exIsCard(clone)) {
+    const name = $('#ex-name').value.trim() || (clone.data || clone).name;
+    if (clone.data) clone.data.name = name;
+    if (!clone.data || 'name' in clone) clone.name = name;
+  }
+  return clone;
+}
+const exFileName = ext => ($('#ex-file').value.trim().replace(/\.(json|png)$/i, '').replace(/[\\/:*?"<>|]/g, '_') || 'card') + ext;
+function exJson() {
+  saveBlob(JSON.stringify(exBuild(), null, 2), exFileName('.json'), 'application/json');
+  toast('Đã tải JSON.');
+}
+function exCrc(b) {
+  let c = ~0;
+  for (const x of b) { c ^= x; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; }
+  return ~c >>> 0;
+}
+function exChunk(key, obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode(...bytes.subarray(i, i + 32768));
+  const body = new TextEncoder().encode('tEXt' + key + '\0' + btoa(bin));
+  const out = new Uint8Array(body.length + 8), v = new DataView(out.buffer);
+  v.setUint32(0, body.length - 4); out.set(body, 4); v.setUint32(body.length + 4, exCrc(body));
+  return out;
+}
+async function exPng(input) {
+  const img = input.files[0]; input.value = '';
+  if (!img) return;
+  try {
+    let card = exBuild();
+    if (!card.data) card = { ...card, spec: 'chara_card_v2', spec_version: '2.0', data: { ...card } };
+    const v3 = { ...card, spec: 'chara_card_v3', spec_version: '3.0' };
+    let buf = new Uint8Array(await img.arrayBuffer());
+    if (!(buf[0] === 137 && buf[1] === 80)) {
+      const bm = await createImageBitmap(img), c = document.createElement('canvas');
+      c.width = bm.width; c.height = bm.height; c.getContext('2d').drawImage(bm, 0, 0);
+      buf = new Uint8Array(await (await new Promise(r => c.toBlob(r, 'image/png'))).arrayBuffer());
+    }
+    const parts = [buf.subarray(0, 8)], view = new DataView(buf.buffer);
+    for (let o = 8; o + 12 <= buf.length;) {
+      const len = view.getUint32(o), type = String.fromCharCode(...buf.subarray(o + 4, o + 8));
+      const head = String.fromCharCode(...buf.subarray(o + 8, o + 8 + Math.min(len, 6))).toLowerCase();
+      if (type === 'IEND') parts.push(exChunk('chara', card), exChunk('ccv3', v3));
+      if (!(/^(tEXt|iTXt|zTXt)$/.test(type) && /^(chara|ccv3)\0/.test(head))) parts.push(buf.subarray(o, o + 12 + len));
+      o += 12 + len;
+      if (type === 'IEND') break;
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(parts, { type: 'image/png' }));
+    a.download = exFileName('.png');
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Đã tải PNG.');
+  } catch (e) {
+    toast('Không tạo được PNG: ' + e.message, true);
+  }
 }
 
 function exportSingleItem() {
