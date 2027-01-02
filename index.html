@@ -2847,17 +2847,23 @@ function doRender() {
 /* ================= FONT SCANNER ================= */
 function names(s) { return s.split(',').map(x => x.trim().replace(/^["']|["']$/g, '')).filter(Boolean); }
 
-function checkVietnameseSupport(fontName) {
+function checkVietnameseSupport(fontName, targetDocs) {
   if (GEN.includes(fontName.toLowerCase())) return true;
   const meta = FONTS.find(x => x.f.toLowerCase() === fontName.toLowerCase());
   if (meta && typeof meta.vn === 'boolean') return meta.vn;   // Google Fonts API: chính xác
-  // Font hệ thống: đo TỪNG ký tự so với font nền; coi là hỗ trợ nếu đa số ký tự có glyph riêng
-  const ctx = document.createElement('canvas').getContext('2d');
+  // Font hệ thống / iframe: đo trên cả document chính và các iframe đích
+  const docsToCheck = [document, ...(Array.isArray(targetDocs) ? targetDocs : [])];
   const chars = [...'ắựỗệảủđĐấờ'];
-  const w = (font, c) => { ctx.font = font; return ctx.measureText(c).width; };
   const bases = ['monospace', 'serif', 'sans-serif'];
-  const hit = chars.filter(c => bases.some(b => w(`48px "${fontName}", ${b}`, c) !== w(`48px ${b}`, c))).length;
-  return hit >= Math.ceil(chars.length * 0.7);
+  return docsToCheck.some(d => {
+    try {
+      const ctx = d.createElement('canvas').getContext('2d');
+      if (!ctx) return false;
+      const w = (font, c) => { ctx.font = font; return ctx.measureText(c).width; };
+      const hit = chars.filter(c => bases.some(b => w(`48px "${fontName}", ${b}`, c) !== w(`48px ${b}`, c))).length;
+      return hit >= Math.ceil(chars.length * 0.7);
+    } catch { return false; }
+  });
 }
 
 /* --- Chữ vẽ lên <canvas> (ctx.fillText) – vd. phần mở đầu kiểu video: không có phần tử DOM nên quét theo DOM không thấy.
@@ -3079,14 +3085,31 @@ function scan() {
   const docs = getAllTargetDocs();
   if (!docs.length) return;
 
-  const cv = document.createElement('canvas').getContext('2d');
+  const allDocs = [document, ...docs];
+  const cvs = [];
+  const loadedFaces = new Set();
+  allDocs.forEach(d => {
+    try { const c = d.createElement('canvas').getContext('2d'); if (c) cvs.push(c); } catch {}
+    try {
+      if (d.fonts) {
+        d.fonts.forEach(ff => {
+          if (ff.status === 'loaded' && ff.family) loadedFaces.add(ff.family.replace(/^["']+|["']+$/g, '').trim().toLowerCase());
+        });
+        if (!d.__labFontsHook) {
+          d.__labFontsHook = 1;
+          d.fonts.ready.then(() => { setTimeout(() => { try { scan(); } catch {} }, 80); }).catch(() => {});
+        }
+      }
+    } catch {}
+  });
   const T = 'mmMwWli1ắựỗ漢字';
   const hasFont = n => {
-    if (GEN.includes(n.toLowerCase())) return true;
-    return ['monospace', 'serif', 'sans-serif'].some(b => {
+    const low = n.toLowerCase();
+    if (GEN.includes(low) || loadedFaces.has(low)) return true;
+    return cvs.some(cv => ['monospace', 'serif', 'sans-serif'].some(b => {
       cv.font = '72px ' + b; const x = cv.measureText(T).width;
       cv.font = `72px "${n}", ${b}`; return cv.measureText(T).width !== x;
-    });
+    }));
   };
 
   const g = new Map();
@@ -3116,7 +3139,7 @@ function scan() {
     x.used = x.ns.find(hasFont) || 'mặc định';
     x.chips = x.ns.map(n => {
       const loaded = hasFont(n);
-      const vnOk = loaded ? checkVietnameseSupport(n) : true;
+      const vnOk = loaded ? checkVietnameseSupport(n, docs) : true;
       return { name: n, loaded, vnOk };
     });
     return x;
