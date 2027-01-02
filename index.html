@@ -769,7 +769,7 @@ function classifyItem(kind, obj) {
     if (/localhost:\d+|127\.0\.0\.1/i.test(c)) {
       return { cat: 'dev', label: 'Dev', badge: 'b-dev', ui: false };
     }
-    const isScriptUI = /createApp\s*\(|document\.body\.append|<style\b/i.test(c) && !/registerMvuSchema|MagVarUpdate/i.test(c);
+    const isScriptUI = /createApp\s*\(|(?:document|doc|hostDoc|parent\.document)\.body\.append|body\.appendChild\s*\(|createElement\s*\(\s*['"]style['"]\s*\)|<style\b/i.test(c) && !/registerMvuSchema|MagVarUpdate/i.test(c);
     if (isScriptUI) {
       return { cat: 'ui', label: 'Script·UI', badge: 'b-ui-vue', ui: true };
     }
@@ -3174,6 +3174,7 @@ function itemFontSet(it) {
   const addStack = raw => {
     const first = String(raw).replace(/!important/gi, '').split(',').map(p => p.replace(/\\+["']|["']/g, '').trim()).find(n => n && !GEN.includes(n.toLowerCase()));
     if (!first || first.length > 50 || /[(){}$<>:;=\\\/]/.test(first)) return;
+    if (/^(?:px|rem|em|pt|vw|vh|vmin|vmax|ch|ex|cqw|cqh|%)\s+/i.test(first)) return;
     set.add(first.toLowerCase());
   };
   for (const m of txt.matchAll(/font-family\s*:\s*([^;}\n]*)/gi)) addStack(m[1]);
@@ -3185,7 +3186,7 @@ function itemFontSet(it) {
     const k = /\d+(?:\.\d+)?(?:px|rem|em|pt|vw|vh|vmin|vmax|ch|ex|cqw|cqh|%)(?![a-z])(?:\s*\/\s*[\w.%]+)?\s+(.+)$/i.exec(m[1]);
     if (k) addStack(k[1]);
   }
-  for (const m of txt.matchAll(/(?:\\*["']?[A-Za-z][\w \-]{1,40}\\*["']?\s*,\s*){1,6}(?:serif|sans-serif|monospace|cursive|fantasy)\b/g)) addStack(m[0]);   // stack nằm trong chuỗi JS (vd. FSTACK của canvas)
+  for (const m of txt.matchAll(/(?<![\w.,-])(?:\\*["']?[A-Za-z][\w \-]{1,40}\\*["']?\s*,\s*){1,6}(?:serif|sans-serif|monospace|cursive|fantasy)\b/g)) addStack(m[0]);   // stack nằm trong chuỗi JS (vd. FSTACK của canvas)
   for (const m of txt.matchAll(/family=([^&:"'\s\\)]+)/g)) { try { addStack(decodeURIComponent(m[1].replace(/\+/g, ' '))); } catch {} }
   it._ff = { t: txt, set };
   return set;
